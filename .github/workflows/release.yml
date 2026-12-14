@@ -26,7 +26,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Run Lua static & version checks
         shell: pwsh
@@ -39,7 +39,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Build clean WowGoblinHelper.zip (production addon only)
         id: build
@@ -95,15 +95,34 @@ jobs:
           "version=$tocVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.build.outputs.tag_name }}
-          name: "WoW Goblin Helper ${{ steps.build.outputs.tag_name }}"
-          generate_release_notes: true
-          files: |
-            dist/WowGoblinHelper.zip
-            Update-WGH.bat
-          body: |
-            ### Quick Install / Update
-            - **Existing users:** Double-click your **`Update-WGH.bat`** file.
-            - **First-time install:** Download **`Update-WGH.bat`** below, place it anywhere (e.g. your `_forever_` folder or Desktop), and double-click it — or extract **`WowGoblinHelper.zip`** into `World of Warcraft\_forever_\Interface\AddOns\`.
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tagName = '${{ steps.build.outputs.tag_name }}'
+          $notesPath = Join-Path $PWD 'dist\release_notes.md'
+          $notes = @(
+              '### Quick Install / Update',
+              '- **Existing users:** Double-click your **`Update-WGH.bat`** file.',
+              '- **First-time install:** Download **`Update-WGH.bat`** below, place it anywhere (e.g. your `_forever_` folder or Desktop), and double-click it — or extract **`WowGoblinHelper.zip`** into `World of Warcraft\_forever_\Interface\AddOns\`.',
+              ''
+          ) -join "`n"
+          [System.IO.File]::WriteAllText($notesPath, $notes)
+
+          $prevEAP = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tagName *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEAP
+
+          if ($releaseExists) {
+              Write-Host "Updating existing release $tagName..."
+              gh release upload $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' --clobber
+          } else {
+              Write-Host "Creating new release $tagName..."
+              gh release create $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' `
+                  --title "WoW Goblin Helper $tagName" `
+                  --notes-file $notesPath `
+                  --generate-notes
+          }
