@@ -4,10 +4,19 @@ All-in-one, zero-taint gold-making addon for **World of Warcraft: Forever** (`In
 
 ## Quick Install & 1-Click Updates (For Players)
 
+### Windows
 1. Download **[`Update-WGH.bat`](https://github.com/stanojovski/wow-goblin-helper/releases/latest/download/Update-WGH.bat)** from the latest [GitHub Release](https://github.com/stanojovski/wow-goblin-helper/releases/latest).
 2. Put `Update-WGH.bat` anywhere convenient (your `World of Warcraft\_forever_` folder or your Desktop) and **double-click it**.
-   - It automatically finds `Interface\AddOns`, downloads the latest release if an update is available, and leaves your `WTF` / `SavedVariables` data untouched.
-   - Whenever an in-game `[WGH] Update vX.Y.Z is available!` notice appears on login, just double-click `Update-WGH.bat` again (and `/reload` if WoW is open).
+
+### Linux (Lutris / Bottles / Steam Proton / Wine)
+1. Download **[`update-wgh.sh`](https://github.com/stanojovski/wow-goblin-helper/releases/latest/download/update-wgh.sh)** from the latest [GitHub Release](https://github.com/stanojovski/wow-goblin-helper/releases/latest) and run:
+   ```bash
+   chmod +x update-wgh.sh
+   ./update-wgh.sh
+   ```
+   *(Or run it straight from a terminal in one line without saving a file first: `curl -fsSL https://github.com/stanojovski/wow-goblin-helper/releases/latest/download/update-wgh.sh | bash`)*
+
+Both updaters automatically locate your `_forever_/Interface/AddOns` folder (remembering it for future runs), install or update `WowGoblinHelper` only when a newer release exists, and never touch your `WTF` / `SavedVariables` data.
 
 *(Alternative: If you use **WowUp**, click **Get Addons -> Install from URL** and paste `https://github.com/stanojovski/wow-goblin-helper`.)*
 

@@ -95,7 +95,7 @@ function VersionCheck:PrintUpdateNoticeIfOutdated()
     end
     notifiedVersionThisSession = latest
     WGH:Print(string.format(
-        "|cff00ff88Update v%s is available!|r (You have v%s) — run |cffffd100Update-WGH.bat|r to update.",
+        "|cff00ff88Update v%s is available!|r (You have v%s) — run |cffffd100Update-WGH.bat|r (or |cffffd100update-wgh.sh|r) to update.",
         latest,
         tostring(WGH.version)
     ))
@@ -211,7 +211,7 @@ function VersionCheck:OnInit()
         local best = self:GetBestKnownVersion()
         if VersionCheck.CompareVersions(best, WGH.version) == 1 then
             WGH:Print(string.format(
-                "Installed: |cffffd100v%s|r — |cff00ff88Update v%s available!|r Run |cffffd100Update-WGH.bat|r to update.",
+                "Installed: |cffffd100v%s|r — |cff00ff88Update v%s available!|r Run |cffffd100Update-WGH.bat|r (or |cffffd100update-wgh.sh|r) to update.",
                 tostring(WGH.version),
                 best
             ))

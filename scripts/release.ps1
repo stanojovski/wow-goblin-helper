@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($Push) {
     Push-Location $repoRoot
     try {
-        git add WowGoblinHelper WowGoblinHelper_Tests scripts .github Update-WGH.bat README.md .gitignore
+        git add WowGoblinHelper WowGoblinHelper_Tests scripts .github Update-WGH.bat update-wgh.sh README.md .gitignore .gitattributes
         git commit -m "Release v$cleanVer"
         git tag "v$cleanVer"
         git push origin main --tags

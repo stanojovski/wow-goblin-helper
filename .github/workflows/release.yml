@@ -101,11 +101,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tagName = '${{ steps.build.outputs.tag_name }}'
+
+          # Ensure update-wgh.sh uses strict Unix LF line endings in the release asset
+          $shPath = Join-Path $PWD 'update-wgh.sh'
+          $shLf = ([System.IO.File]::ReadAllText($shPath)) -replace "`r`n", "`n"
+          [System.IO.File]::WriteAllText($shPath, $shLf, (New-Object System.Text.UTF8Encoding($false)))
+
           $notesPath = Join-Path $PWD 'dist\release_notes.md'
           $notes = @(
               '### Quick Install / Update',
-              '- **Existing users:** Double-click your **`Update-WGH.bat`** file.',
-              '- **First-time install:** Download **`Update-WGH.bat`** below, place it anywhere (e.g. your `_forever_` folder or Desktop), and double-click it — or extract **`WowGoblinHelper.zip`** into `World of Warcraft\_forever_\Interface\AddOns\`.',
+              '- **Windows:** Download **`Update-WGH.bat`** below (or re-run your existing copy) and double-click it.',
+              '- **Linux (Lutris / Bottles / Steam / Wine):** Download **`update-wgh.sh`** below and run `chmod +x update-wgh.sh && ./update-wgh.sh`.',
+              '- **Manual:** Extract **`WowGoblinHelper.zip`** into `World of Warcraft/_forever_/Interface/AddOns/`.',
               ''
           ) -join "`n"
           [System.IO.File]::WriteAllText($notesPath, $notes)
@@ -118,10 +125,10 @@ jobs:
 
           if ($releaseExists) {
               Write-Host "Updating existing release $tagName..."
-              gh release upload $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' --clobber
+              gh release upload $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' 'update-wgh.sh' --clobber
           } else {
               Write-Host "Creating new release $tagName..."
-              gh release create $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' `
+              gh release create $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' 'update-wgh.sh' `
                   --title "WoW Goblin Helper $tagName" `
                   --notes-file $notesPath `
                   --generate-notes
