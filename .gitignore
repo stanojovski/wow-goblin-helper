@@ -1,0 +1,13 @@
+# Local archives & build artifacts
+dist/
+release/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.bak
+*.tmp
+*~
+.vscode/
+.idea/

@@ -1,0 +1,109 @@
+name: Validate & Release Addon
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish a GitHub Release from the current ## Version in WowGoblinHelper.toc"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    name: Static Checks
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Lua static & version checks
+        shell: pwsh
+        run: ./scripts/check_lua.ps1
+
+  release:
+    name: Package & Publish Release
+    needs: validate
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.create_release == 'true')
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build clean WowGoblinHelper.zip (production addon only)
+        id: build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tocRaw = Get-Content './WowGoblinHelper/WowGoblinHelper.toc' -Raw
+          if ($tocRaw -notmatch '(?m)^##\s*Version:\s*(\d+\.\d+\.\d+)\s*$') {
+              throw 'Could not parse ## Version from WowGoblinHelper.toc'
+          }
+          $tocVersion = $Matches[1]
+
+          if ('${{ github.ref }}' -like 'refs/tags/v*') {
+              $tagVer = ('${{ github.ref_name }}' -replace '^v', '')
+              if ($tagVer -ne $tocVersion) {
+                  throw "Git tag v$tagVer does not match WowGoblinHelper.toc version $tocVersion. Run ./scripts/release.ps1 $tagVer first."
+              }
+          }
+
+          $tagName = "v$tocVersion"
+          $distDir = Join-Path $PWD 'dist'
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+          $zipPath = Join-Path $distDir 'WowGoblinHelper.zip'
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $addonRoot = (Resolve-Path './WowGoblinHelper').Path
+
+          $fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create)
+          try {
+              $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+              try {
+                  foreach ($file in (Get-ChildItem -Path $addonRoot -Recurse -File)) {
+                      $rel = $file.FullName.Substring($addonRoot.Length).TrimStart('\', '/') -replace '\\', '/'
+                      $entryName = "WowGoblinHelper/$rel"
+                      [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                          $zip,
+                          $file.FullName,
+                          $entryName,
+                          [System.IO.Compression.CompressionLevel]::Optimal
+                      ) | Out-Null
+                  }
+              } finally {
+                  $zip.Dispose()
+              }
+          } finally {
+              $fs.Dispose()
+          }
+
+          Write-Host "Packaged $zipPath for $tagName"
+          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$tocVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build.outputs.tag_name }}
+          name: "WoW Goblin Helper ${{ steps.build.outputs.tag_name }}"
+          generate_release_notes: true
+          files: |
+            dist/WowGoblinHelper.zip
+            Update-WGH.bat
+          body: |
+            ### Quick Install / Update
+            - **Existing users:** Double-click your **`Update-WGH.bat`** file.
+            - **First-time install:** Download **`Update-WGH.bat`** below, place it anywhere (e.g. your `_forever_` folder or Desktop), and double-click it — or extract **`WowGoblinHelper.zip`** into `World of Warcraft\_forever_\Interface\AddOns\`.

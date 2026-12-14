@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: WoW Goblin Helper |cff88ff88[Dev Tests]|r
+## Notes: Developer self-test suite (/wgh test) for WoW Goblin Helper. Not required for normal play.
+## Author: shadowQQ
+## Version: 2.6.0
+## Dependencies: WowGoblinHelper
+## SavedVariables: WowGoblinHelperTestsDB
+
+run_tests.lua
+test_pricing_deals.lua
+test_crafting_merchant.lua
+test_ledger_ui.lua
+test_farming.lua
