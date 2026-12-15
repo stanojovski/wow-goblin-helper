@@ -23,66 +23,95 @@ Write-Host '       WoW Goblin Helper - 1-Click Addon Updater        ' -Foregroun
 Write-Host '========================================================' -ForegroundColor DarkYellow
 Write-Host ''
 
-function Resolve-AddOnsFolder([string]$Candidate) {
-    if ([string]::IsNullOrWhiteSpace($Candidate) -or -not (Test-Path -LiteralPath $Candidate)) {
+function Test-ValidForeverClientFolder([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not (Test-Path -LiteralPath $Dir -PathType Container)) {
+        return $false
+    }
+    $full = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\', '/')
+    if ($full -match '^[A-Za-z]:$') {
+        return $false
+    }
+    # If this folder still contains a child _forever_ or World of Warcraft\_forever_, it is a parent folder (not the client folder)
+    if ((Test-Path -LiteralPath (Join-Path $full '_forever_') -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $full 'World of Warcraft\_forever_') -PathType Container)) {
+        return $false
+    }
+    $leaf = Split-Path $full -Leaf
+    if ($leaf -ieq '_forever_') {
+        return (Test-Path -LiteralPath (Join-Path $full 'Wow.exe')) -or
+               (Test-Path -LiteralPath (Join-Path $full 'WowClassic.exe')) -or
+               (Test-Path -LiteralPath (Join-Path $full 'Wow-64.exe')) -or
+               (Test-Path -LiteralPath (Join-Path $full '.flavor.info')) -or
+               (Test-Path -LiteralPath (Join-Path $full 'Data') -PathType Container) -or
+               (Test-Path -LiteralPath (Join-Path $full 'WTF') -PathType Container) -or
+               (Test-Path -LiteralPath (Join-Path $full 'Interface') -PathType Container)
+    }
+    return (Test-Path -LiteralPath (Join-Path $full 'Wow.exe')) -or
+           (Test-Path -LiteralPath (Join-Path $full 'WowClassic.exe')) -or
+           (Test-Path -LiteralPath (Join-Path $full 'Wow-64.exe'))
+}
+
+# Pure read-only resolver (never creates folders on disk during probing); returns the canonical Forever client folder or $null
+function Resolve-ForeverClientFolder([string]$Candidate) {
+    if ([string]::IsNullOrWhiteSpace($Candidate) -or -not (Test-Path -LiteralPath $Candidate -PathType Container)) {
         return $null
     }
     $full = (Resolve-Path -LiteralPath $Candidate).Path.TrimEnd('\', '/')
     $leaf = Split-Path $full -Leaf
     $parent = Split-Path $full -Parent
-    $parentLeaf = if ($parent) { Split-Path $parent -Leaf } else { '' }
+    $pLeaf = if ($parent) { Split-Path $parent -Leaf } else { '' }
+    $gParent = if ($parent) { Split-Path $parent -Parent } else { '' }
+    $gpLeaf = if ($gParent) { Split-Path $gParent -Leaf } else { '' }
+    $ggParent = if ($gParent) { Split-Path $gParent -Parent } else { '' }
 
-    if ($leaf -ieq $AddonName -and $parentLeaf -ieq 'AddOns') {
-        return $parent
+    if ($leaf -ieq $AddonName -and $pLeaf -ieq 'AddOns' -and $gpLeaf -ieq 'Interface') {
+        if (Test-ValidForeverClientFolder $ggParent) { return $ggParent }
+        return $null
     }
-    if ($leaf -ieq 'AddOns' -and $parentLeaf -ieq 'Interface') {
-        return $full
+    if ($leaf -ieq 'AddOns' -and $pLeaf -ieq 'Interface') {
+        if (Test-ValidForeverClientFolder $gParent) { return $gParent }
+        return $null
     }
     if ($leaf -ieq 'Interface') {
-        $ao = Join-Path $full 'AddOns'
-        if (-not (Test-Path -LiteralPath $ao)) { New-Item -ItemType Directory -Path $ao -Force | Out-Null }
-        return $ao
+        if (Test-ValidForeverClientFolder $parent) { return $parent }
+        return $null
     }
 
-    # Direct client folder (e.g. World of Warcraft\_forever_)
-    $directAO = Join-Path $full 'Interface\AddOns'
-    $hasClientExe = (Test-Path -LiteralPath (Join-Path $full 'Wow.exe')) -or
-                    (Test-Path -LiteralPath (Join-Path $full 'WowClassic.exe')) -or
-                    (Test-Path -LiteralPath (Join-Path $full '.build.info'))
-    if ((Test-Path -LiteralPath $directAO) -or $hasClientExe) {
-        if (-not (Test-Path -LiteralPath $directAO)) { New-Item -ItemType Directory -Path $directAO -Force | Out-Null }
-        return $directAO
-    }
+    # Check child World of Warcraft\_forever_ and child _forever_ BEFORE testing $full itself!
+    $wowForever = Join-Path $full 'World of Warcraft\_forever_'
+    if (Test-ValidForeverClientFolder $wowForever) { return $wowForever }
 
-    # Parent World of Warcraft folder containing _forever_
-    $foreverDir = Join-Path $full '_forever_'
-    if (Test-Path -LiteralPath $foreverDir) {
-        $foreverAO = Join-Path $foreverDir 'Interface\AddOns'
-        if (-not (Test-Path -LiteralPath $foreverAO)) { New-Item -ItemType Directory -Path $foreverAO -Force | Out-Null }
-        return $foreverAO
-    }
+    $childForever = Join-Path $full '_forever_'
+    if (Test-ValidForeverClientFolder $childForever) { return $childForever }
 
+    if (Test-ValidForeverClientFolder $full) { return $full }
     return $null
+}
+
+function Ensure-AddOnsFolderForClient([string]$ClientDir) {
+    if (-not (Test-ValidForeverClientFolder $ClientDir)) {
+        return $null
+    }
+    $ao = Join-Path $ClientDir 'Interface\AddOns'
+    if (-not (Test-Path -LiteralPath $ao -PathType Container)) {
+        New-Item -ItemType Directory -Path $ao -Force | Out-Null
+    }
+    return (Resolve-Path -LiteralPath $ao).Path
 }
 
 function Find-AddOnsFolder {
     $scriptDir = Split-Path $env:WGH_SELF -Parent
-    $checkDirs = @($scriptDir)
-    $p1 = Split-Path $scriptDir -Parent
-    if ($p1) {
-        $checkDirs += $p1
-        $p2 = Split-Path $p1 -Parent
-        if ($p2) { $checkDirs += $p2 }
-    }
-    foreach ($d in $checkDirs) {
-        $found = Resolve-AddOnsFolder $d
-        if ($found) { return $found }
+    $clientFromScript = Resolve-ForeverClientFolder $scriptDir
+    if ($clientFromScript) {
+        return Ensure-AddOnsFolderForClient $clientFromScript
     }
 
     if (Test-Path -LiteralPath $SavedPathFile) {
         $saved = (Get-Content -LiteralPath $SavedPathFile -Raw).Trim()
-        $found = Resolve-AddOnsFolder $saved
-        if ($found) { return $found }
+        $clientFromSaved = Resolve-ForeverClientFolder $saved
+        if ($clientFromSaved) {
+            return Ensure-AddOnsFolderForClient $clientFromSaved
+        }
     }
 
     $relCandidates = @(
@@ -97,8 +126,10 @@ function Find-AddOnsFolder {
     foreach ($drive in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Z]:\\$' })) {
         foreach ($rel in $relCandidates) {
             $cand = Join-Path $drive.Root $rel
-            $found = Resolve-AddOnsFolder $cand
-            if ($found) { return $found }
+            $clientFound = Resolve-ForeverClientFolder $cand
+            if ($clientFound) {
+                return Ensure-AddOnsFolderForClient $clientFound
+            }
         }
     }
 
@@ -109,13 +140,14 @@ function Find-AddOnsFolder {
     $dlg.Description = 'Select your World of Warcraft\_forever_ folder (or Interface\AddOns folder)'
     $dlg.ShowNewFolderButton = $false
     if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        $found = Resolve-AddOnsFolder $dlg.SelectedPath
-        if ($found) {
+        $clientPicked = Resolve-ForeverClientFolder $dlg.SelectedPath
+        if ($clientPicked) {
+            $resolvedAO = Ensure-AddOnsFolderForClient $clientPicked
             if (-not (Test-Path -LiteralPath $ConfigDir)) { New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null }
-            [System.IO.File]::WriteAllText($SavedPathFile, $found)
-            return $found
+            [System.IO.File]::WriteAllText($SavedPathFile, $resolvedAO)
+            return $resolvedAO
         }
-        Write-Host "[ERROR] Selected folder '$($dlg.SelectedPath)' does not look like a WoW client or Interface\AddOns folder." -ForegroundColor Red
+        Write-Host "[ERROR] Selected folder '$($dlg.SelectedPath)' does not look like a WoW _forever_ or Interface\AddOns folder." -ForegroundColor Red
         return $null
     }
     Write-Host '[CANCELLED] No folder selected.' -ForegroundColor Yellow

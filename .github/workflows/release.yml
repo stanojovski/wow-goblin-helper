@@ -102,17 +102,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tagName = '${{ steps.build.outputs.tag_name }}'
 
-          # Ensure update-wgh.sh uses strict Unix LF line endings in the release asset
-          $shPath = Join-Path $PWD 'update-wgh.sh'
-          $shLf = ([System.IO.File]::ReadAllText($shPath)) -replace "`r`n", "`n"
-          [System.IO.File]::WriteAllText($shPath, $shLf, (New-Object System.Text.UTF8Encoding($false)))
-
           $notesPath = Join-Path $PWD 'dist\release_notes.md'
           $notes = @(
               '### Quick Install / Update',
-              '- **Windows:** Download **`Update-WGH.bat`** below (or re-run your existing copy) and double-click it.',
-              '- **Linux (Lutris / Bottles / Steam / Wine):** Download **`update-wgh.sh`** below and run `chmod +x update-wgh.sh && ./update-wgh.sh`.',
-              '- **Manual:** Extract **`WowGoblinHelper.zip`** into `World of Warcraft/_forever_/Interface/AddOns/`.',
+              '- **Windows:** Open [`Update-WGH.bat` on `main`](https://github.com/stanojovski/wow-goblin-helper/blob/main/Update-WGH.bat) (click **Download raw file** in the top-right, or re-run your existing copy) and double-click it.',
+              '- **Linux (Lutris / Bottles / Steam / Wine):** Run `curl -fsSL https://raw.githubusercontent.com/stanojovski/wow-goblin-helper/main/update-wgh.sh -o update-wgh.sh && chmod +x update-wgh.sh && ./update-wgh.sh`.',
+              '- **Manual:** Extract **`WowGoblinHelper.zip`** below into `World of Warcraft/_forever_/Interface/AddOns/`.',
               ''
           ) -join "`n"
           [System.IO.File]::WriteAllText($notesPath, $notes)
@@ -125,10 +120,15 @@ jobs:
 
           if ($releaseExists) {
               Write-Host "Updating existing release $tagName..."
-              gh release upload $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' 'update-wgh.sh' --clobber
+              gh release upload $tagName 'dist/WowGoblinHelper.zip' --clobber
+              $prevEAP = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              gh release delete-asset $tagName 'Update-WGH.bat' -y *> $null
+              gh release delete-asset $tagName 'update-wgh.sh' -y *> $null
+              $ErrorActionPreference = $prevEAP
           } else {
               Write-Host "Creating new release $tagName..."
-              gh release create $tagName 'dist/WowGoblinHelper.zip' 'Update-WGH.bat' 'update-wgh.sh' `
+              gh release create $tagName 'dist/WowGoblinHelper.zip' `
                   --title "WoW Goblin Helper $tagName" `
                   --notes-file $notesPath `
                   --generate-notes
