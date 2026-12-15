@@ -31,8 +31,9 @@ Set-FileVersion $initLuaPath 'WGH\.version\s*=\s*"[^"]+"' "WGH.version = `"$clea
 
 Write-Host "[OK] Stamped version v$cleanVer across WowGoblinHelper.toc, Init.lua, and WowGoblinHelper_Tests.toc." -ForegroundColor Green
 
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'check_lua.ps1')
-if ($LASTEXITCODE -ne 0) {
+if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
     throw "Static verification failed; aborting release."
 }
 

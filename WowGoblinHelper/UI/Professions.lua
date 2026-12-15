@@ -26,12 +26,6 @@ function Professions:GetActiveTab()
     return activeTab
 end
 
-function Professions:OnInit()
-    WGH:RegisterSlashHandler("prof", function()
-        self:TogglePanel()
-    end, "Open the Goblin Helper Professions window")
-end
-
 function Professions:SyncWindowEvents()
     local E = WGH.Events
     if not WGH:IsModuleEnabled("Professions") then

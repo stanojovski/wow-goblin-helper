@@ -30,6 +30,8 @@ local DEFAULT_SETTINGS = {
         Farming = true,
         FarmingOverlay = true,
         VersionCheck = true,
+        MarketCatalog = true,
+        MarketCatalogView = true,
     },
     farming = {
         soundEnabled = true,
@@ -344,6 +346,7 @@ function Database:Init()
         db.detectedMasterChefRank = 0
     end
     db.detectedMasterChefByChar = type(db.detectedMasterChefByChar) == "table" and db.detectedMasterChefByChar or {}
+    db.itemNames = type(db.itemNames) == "table" and db.itemNames or {}
     if type(db.latestKnownVersion) ~= "string" then
         db.latestKnownVersion = nil
     end

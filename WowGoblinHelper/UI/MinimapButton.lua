@@ -36,15 +36,20 @@ function MinimapButton.HandleClick(mouseBtn)
         if opts then
             opts:Open()
         end
-    elseif mouseBtn == "MiddleButton" or (mouseBtn == "LeftButton" and IsAltKeyDown and IsAltKeyDown()) then
+    elseif mouseBtn == "MiddleButton" then
         local farmUI = WGH:GetModule("FarmingOverlay")
         if farmUI and farmUI.Toggle then
             farmUI:Toggle()
         end
-    elseif IsShiftKeyDown and IsShiftKeyDown() then
+    elseif mouseBtn == "LeftButton" and IsAltKeyDown and IsAltKeyDown() then
         local pop = WGH:GetModule("ShoppingPopout")
         if pop and pop.Toggle then
             pop:Toggle()
+        end
+    elseif mouseBtn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
+        local catView = WGH:GetModule("MarketCatalogView")
+        if catView and catView.TogglePanel then
+            catView:TogglePanel()
         end
     else
         local dash = WGH:GetModule("Dashboard")
@@ -99,8 +104,9 @@ function MinimapButton.PopulateTooltip(tooltip)
     end
     tooltip:AddLine(" ")
     tooltip:AddLine("|cff44ff44Left-Click:|r Open Ledger & Net Worth", 0.8, 0.8, 0.8)
-    tooltip:AddLine("|cff44ff44Shift-Left-Click:|r Open Shopping List", 0.8, 0.8, 0.8)
-    tooltip:AddLine("|cff44ff44Alt-Left-Click / Middle-Click:|r Toggle Gold/Hr Overlay", 0.8, 0.8, 0.8)
+    tooltip:AddLine("|cff44ff44Shift-Left-Click:|r Open Market Catalog", 0.8, 0.8, 0.8)
+    tooltip:AddLine("|cff44ff44Alt-Left-Click:|r Open Shopping List", 0.8, 0.8, 0.8)
+    tooltip:AddLine("|cff44ff44Middle-Click:|r Toggle Gold/Hr Overlay", 0.8, 0.8, 0.8)
     tooltip:AddLine("|cff44ff44Right-Click:|r Open Options", 0.8, 0.8, 0.8)
     tooltip:AddLine("|cffaaaaaaDrag to move around minimap|r", 0.6, 0.6, 0.6)
 end
@@ -140,6 +146,10 @@ local function TrySetupLibDBIcon()
         ldbIcon:Register(LDB_NAME, ldbObject, m)
     else
         ldbIcon:Refresh(LDB_NAME, m)
+    end
+    local ldbBtn = ldbIcon.GetMinimapButton and ldbIcon:GetMinimapButton(LDB_NAME) or nil
+    if ldbBtn and ldbBtn.RegisterForClicks then
+        ldbBtn:RegisterForClicks("anyUp")
     end
     ldbRegistered = true
 

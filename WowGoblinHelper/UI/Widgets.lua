@@ -514,6 +514,7 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
     local offset = 0
     local selectedIndex = nil
     local selectedKey = nil
+    local onScrollCb = nil
 
     -- Slim proportional scrollbar track & gold thumb on right edge
     local sbTrack = container:CreateTexture(nil, "BORDER")
@@ -619,6 +620,9 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
         if newOffset ~= offset then
             offset = newOffset
             container:Refresh()
+            if onScrollCb then
+                onScrollCb(offset + 1, math.min(#data, offset + visibleRows), data)
+            end
         end
     end)
 
@@ -751,6 +755,19 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
 
     function container:GetSelected()
         return selectedIndex and data[selectedIndex] or nil
+    end
+
+    function container:GetActiveSortKey()
+        local col = activeSortCol and columns[activeSortCol] or nil
+        return col and col.sortKey or nil
+    end
+
+    function container:GetVisibleRange()
+        return offset + 1, math.min(#data, offset + visibleRows), data
+    end
+
+    function container:SetOnScroll(fn)
+        onScrollCb = fn
     end
 
     function container:Refresh()

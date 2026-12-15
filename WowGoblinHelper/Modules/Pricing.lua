@@ -135,27 +135,6 @@ function Pricing:OnInit()
         local ago = lastScan > 0 and (math.floor((time() - lastScan) / 60) .. " min ago") or "never"
         WGH:Print(string.format("Realm [%s]: %d items tracked | Last full scan: %s.", WGH.realmKey or "?", count, ago))
     end, "Show Pricing database statistics")
-
-    WGH:RegisterSlashHandler("price", function(arg)
-        local itemID = WGH.Utils.GetItemIDFromLink(arg)
-        if not itemID then
-            WGH:Print("Usage: /wgh price [Item Link or ItemID]")
-            return
-        end
-        local minB = self:GetMinBuyout(itemID, arg)
-        local mkt7 = self:GetMarketValue(itemID, 7)
-        local mkt14 = self:GetMarketValue(itemID, 14)
-        local best, src = self:GetBestPrice(itemID, arg)
-        WGH:Print(string.format(
-            "Item %d — Min: %s | 7d Avg: %s | 14d Avg: %s | Best (%s): %s",
-            itemID,
-            WGH.Utils.FormatMoney(minB),
-            WGH.Utils.FormatMoney(mkt7),
-            WGH.Utils.FormatMoney(mkt14),
-            tostring(src or "none"),
-            WGH.Utils.FormatMoney(best)
-        ))
-    end, "Look up recorded prices for an item link or ID")
 end
 
 local function RegisterPricingSessionEvents(self)
@@ -204,6 +183,12 @@ end
 function Pricing:NotifyProgress(isScanning, mode, text)
     if progressCallback then
         pcall(progressCallback, isScanning, mode, text)
+    end
+    if not isScanning then
+        local catView = WGH:GetModule("MarketCatalogView")
+        if catView and catView.RefreshIfShown then
+            catView:RefreshIfShown()
+        end
     end
 end
 

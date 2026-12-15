@@ -236,6 +236,21 @@ function Compat.GetItemClassIDInstant(item)
     return nil, nil
 end
 
+-- Client-local DBC lookup returning icon, classID, subClassID synchronously for 100% of items
+function Compat.GetItemInstantMeta(item)
+    if not item then
+        return nil, nil, nil
+    end
+    if C_Item and C_Item.GetItemInfoInstant then
+        local _, _, _, _, icon, classID, subClassID = C_Item.GetItemInfoInstant(item)
+        return icon, classID, subClassID
+    elseif GetItemInfoInstant then
+        local _, _, _, _, icon, classID, subClassID = GetItemInfoInstant(item)
+        return icon, classID, subClassID
+    end
+    return nil, nil, nil
+end
+
 -- Pure classification helper given classID, optional cached maxStack, and optional subClassID
 function Compat.IsItemCommodity(classID, maxStack, subClassID)
     -- Weapons (2), Armor (4), Containers (1), Recipes/Books (9), Quivers (11), BattlePets (17), Companion Pets (15:2) & Mounts (15:5) are never commodities

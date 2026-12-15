@@ -471,8 +471,12 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
         end,
     }
     MiniBtn.PopulateTooltip(mockTip)
-    assertEq(#tipLines >= 6, true, "MinimapButton.PopulateTooltip populates rich summary & click hints on any LDB/GameTooltip frame")
+    assertEq(#tipLines >= 7, true, "MinimapButton.PopulateTooltip populates rich summary & all 5 click hints")
     assertEq(string.find(tipLines[1], "WoW Goblin Helper", 1, true) ~= nil, true, "MinimapButton tooltip header renders addon title")
+    local joinedTip = table.concat(tipLines, "\n")
+    assertEq(string.find(joinedTip, "Shift-Left-Click:", 1, true) ~= nil and string.find(joinedTip, "Market Catalog", 1, true) ~= nil, true, "MinimapButton tooltip lists Shift-Left-Click for Market Catalog")
+    assertEq(string.find(joinedTip, "Alt-Left-Click:", 1, true) ~= nil and string.find(joinedTip, "Shopping List", 1, true) ~= nil, true, "MinimapButton tooltip lists Alt-Left-Click for Shopping List")
+    assertEq(string.find(joinedTip, "Middle-Click:", 1, true) ~= nil and string.find(joinedTip, "Gold/Hr", 1, true) ~= nil, true, "MinimapButton tooltip lists Middle-Click for Gold/Hr Overlay")
     if _G.LibStub and _G.LibStub("LibDBIcon-1.0", true) and _G.LibStub("LibDataBroker-1.1", true) then
         assertEq(MiniBtn:IsUsingLibDBIcon(), true, "MinimapButton registers natively with LibDBIcon-1.0 when present")
     end

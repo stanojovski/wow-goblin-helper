@@ -359,4 +359,184 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
 
     local fishBookDeal = Arb:EvaluateVendorResell(16083, 10000, 30000, 2500, false, 3)
     assertEq(fishBookDeal ~= nil and fishBookDeal.estProfit > 18000, true, "Expert Fishing listed @ 3g evaluates as +1g83s NPC->AH flip")
+
+    -- Market Catalog: Source Filters (ALL / FACTION / NEUTRAL), Category Filters, Search/Link Parsing, Best Source & Daily Sparkline
+    local MC = targetWGH:GetModule("MarketCatalog")
+    local catView = targetWGH:GetModule("MarketCatalogView")
+    assertEq(type(MC), "table", "MarketCatalog module is registered")
+    assertEq(type(catView and catView.TogglePanel), "function", "MarketCatalogView registers standalone TogglePanel")
+    assertEq(type(targetWGH.slashHandlers["items"]), "table", "/wgh items slash command is registered")
+    assertEq(targetWGH.slashHandlers["catalog"], nil, "/wgh catalog alias is not registered")
+    assertEq(targetWGH.slashHandlers["price"], nil, "/wgh price command is removed in favor of /wgh items")
+    assertEq(targetWGH.slashHandlers["prof"], nil, "/wgh prof command is removed (Professions opens from profession window)")
+
+    local normName, normID = MC.NormalizeSearchQuery("|cff1eff00|Hitem:13468::::::::60:::::|h[Black Lotus]|h|r")
+    assertEq(normName, "black lotus", "NormalizeSearchQuery extracts clean lowercase item name from hyperlink")
+    assertEq(normID, 13468, "NormalizeSearchQuery extracts itemID 13468 from hyperlink")
+    assertEq(MC.FormatCompactAge(30), "just now", "FormatCompactAge formats <60s as just now")
+    assertEq(MC.FormatCompactAge(1500), "25m ago", "FormatCompactAge formats minutes cleanly")
+    assertEq(MC.FormatCompactAge(3 * 86400 + 600), "3d ago", "FormatCompactAge formats multi-day ages cleanly")
+
+    local packedLotus = MC.PackItemName("Black Lotus", 2)
+    local unpName1, unpQual1 = MC.UnpackItemName(packedLotus)
+    assertEq(unpName1, "Black Lotus", "UnpackItemName round-trips item name cleanly")
+    assertEq(unpQual1, 2, "UnpackItemName round-trips Uncommon quality (2)")
+    local packedDigitName = MC.PackItemName("12 Pound Catfish", 1)
+    local unpName2, unpQual2 = MC.UnpackItemName(packedDigitName)
+    assertEq(unpName2, "12 Pound Catfish", "UnpackItemName preserves leading digits in item names (12 Pound Catfish)")
+    assertEq(unpQual2, 1, "UnpackItemName separates quality prefix from leading-digit item names")
+
+    local mockFacCatalog = {
+        [13468] = {
+            minBuyout = 444000, marketValue = 420000, quantity = 14, lastSeen = nowTs - 300,
+            daily = { [todayDK - 3] = 400000, [todayDK - 2] = 430000, [todayDK] = 444000 },
+        },
+        [13457] = {
+            minBuyout = 18000, marketValue = 19500, quantity = 32, lastSeen = nowTs - 900,
+            daily = { [todayDK - 1] = 20000, [todayDK] = 18000 },
+        },
+        [4289] = {
+            minBuyout = 85, marketValue = 90, quantity = 120, lastSeen = nowTs - 120,
+            daily = { [todayDK] = 85 },
+        },
+    }
+    local mockNeutCatalog = {
+        [13468] = {
+            minBuyout = 335000, marketValue = 350000, quantity = 5, lastSeen = nowTs - 1800,
+            daily = { [todayDK - 2] = 360000, [todayDK] = 335000 },
+        },
+        [16221] = {
+            minBuyout = 75000, marketValue = 80000, quantity = 1, lastSeen = nowTs - 3600,
+            daily = { [todayDK] = 75000 },
+        },
+    }
+    local function mockInstantMeta(id)
+        if id == 13468 or id == 4289 then return "icon_tg", 7 end
+        if id == 13457 then return "icon_pot", 0 end
+        if id == 16221 then return "icon_rec", 9 end
+        return "icon_misc", 15
+    end
+    local function mockItemInfo(id)
+        if id == 13468 then return "Black Lotus", "|cff1eff00|Hitem:13468|h[Black Lotus]|h|r", 2, "icon_tg", 7 end
+        if id == 13457 then return "Greater Fire Protection Potion", "|cffffffff|Hitem:13457|h[Greater Fire Protection Potion]|h|r", 1, "icon_pot", 0 end
+        if id == 4289  then return "Salt", "|cffffffff|Hitem:4289|h[Salt]|h|r", 1, "icon_tg", 7 end
+        if id == 16221 then return "Formula: Enchant Chest - Major Health", "|cffffffff|Hitem:16221|h[Formula: Enchant Chest - Major Health]|h|r", 1, "icon_rec", 9 end
+        return nil
+    end
+    local function mockVendorFn(id)
+        if id == 4289 then return 45 end -- Bartering-discounted Salt @ 45c
+        return nil
+    end
+    local function mockCraftFn(id)
+        if id == 13457 then return 12500 end -- Craftable GFPP @ 1g25s (cheaper than 1g80s AH!)
+        return nil
+    end
+
+    local allRows, allTotal = MC:BuildCatalogRows({
+        sourceFilter = "ALL",
+        categoryFilter = "ALL",
+        query = "",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+        vendorPriceFn = mockVendorFn,
+        craftCostFn = mockCraftFn,
+        now = nowTs,
+    })
+    assertEq(allTotal, 4, "ALL source unions 3 Faction + 1 Neutral-only item into 4 unique cached items (excluding unscanned vendor supplies)")
+    assertEq(#allRows, 4, "ALL category returns all 4 cached items")
+
+    local facRows = MC:BuildCatalogRows({
+        sourceFilter = "FACTION",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+    })
+    assertEq(#facRows, 3, "FACTION source filter returns strictly the 3 Faction AH items")
+
+    local neutRows = MC:BuildCatalogRows({
+        sourceFilter = "NEUTRAL",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+    })
+    assertEq(#neutRows, 2, "NEUTRAL source filter returns strictly the 2 Neutral AH items")
+
+    local tgRows = MC:BuildCatalogRows({
+        sourceFilter = "ALL",
+        categoryFilter = "TRADE_GOODS",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+    })
+    assertEq(#tgRows, 2, "TRADE_GOODS category filter matches Black Lotus + Salt (classID 7)")
+
+    local searchLotus = MC:BuildCatalogRows({
+        sourceFilter = "ALL",
+        query = "lotus",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+        vendorPriceFn = mockVendorFn,
+        craftCostFn = mockCraftFn,
+    })
+    assertEq(#searchLotus, 1, "Partial name search 'lotus' finds Black Lotus")
+    assertEq(searchLotus[1].displayItem, nil, "Off-screen catalog rows defer displayItem string formatting until visible")
+    local formattedLotus = MC.GetRowDisplayItem(searchLotus[1])
+    assertEq(string.find(formattedLotus, "Black Lotus", 1, true) ~= nil, true, "GetRowDisplayItem formats visible row on demand")
+    assertEq(searchLotus[1].displayItem, formattedLotus, "GetRowDisplayItem caches formatted display string on row")
+    assertEq(searchLotus[1].minBuyout, 444000, "ALL mode shows Faction minBuyout (44g40s) for Black Lotus")
+    assertEq(searchLotus[1].bestSourceKind, "NEUTRAL", "Best Source spots cheaper Neutral AH Black Lotus (33g50s < 44g40s Faction)")
+    assertEq(searchLotus[1].bestSourcePrice, 335000, "Best Source reports 33g50s Neutral buyout")
+
+    local searchSalt = MC:BuildCatalogRows({
+        sourceFilter = "ALL",
+        query = "4289",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+        vendorPriceFn = mockVendorFn,
+        craftCostFn = mockCraftFn,
+    })
+    assertEq(#searchSalt, 1, "Exact ItemID search '4289' finds Salt")
+    assertEq(searchSalt[1].bestSourceKind, "VENDOR", "Best Source flags 45c NPC vendor over 85c AH Salt")
+    assertEq(searchSalt[1].bestSourcePrice, 45, "Best Source uses Bartering-discounted 45c NPC price")
+
+    local searchGfpp = MC:BuildCatalogRows({
+        sourceFilter = "ALL",
+        query = "fire protection",
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        instantMetaFn = mockInstantMeta,
+        itemInfoFn = mockItemInfo,
+        vendorPriceFn = mockVendorFn,
+        craftCostFn = mockCraftFn,
+    })
+    assertEq(searchGfpp[1] and searchGfpp[1].bestSourceKind, "CRAFT", "Best Source flags 1g25s Craft Cost over 1g80s AH potion")
+
+    local trendFac = MC:BuildItemTrendDetail(13468, "ALL", {
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        now = nowTs,
+        ownedFn = function() return 9, 4, 5, 0 end,
+    })
+    assertEq(#trendFac.points, 3, "BuildItemTrendDetail extracts 3 sorted chronological daily price points for Black Lotus")
+    assertEq(trendFac.lowPrice, 400000, "Daily sparkline detail captures 40g low")
+    assertEq(trendFac.highPrice, 444000, "Daily sparkline detail captures 44g40s high")
+    assertEq(U.Round(trendFac.changePct), 11, "Daily sparkline computes +11% trend delta (40g -> 44g40s)")
+    assertEq(trendFac.ownedTotal, 9, "Detail strip includes realm-wide alt inventory count")
+
+    local trendNeut = MC:BuildItemTrendDetail(13468, "NEUTRAL", {
+        factionPrices = mockFacCatalog,
+        neutralPrices = mockNeutCatalog,
+        now = nowTs,
+    })
+    assertEq(trendNeut.trendSourceLabel, "Neutral AH", "NEUTRAL source filter switches sparkline series to Neutral AH daily history")
+    assertEq(#trendNeut.points, 2, "Neutral AH sparkline extracts 2 Neutral daily points")
 end)

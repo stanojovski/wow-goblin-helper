@@ -285,6 +285,8 @@ Check-ModuleMethods @((Join-Path $addonDir 'Modules\Inventory.lua')) @('Inventor
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Tooltips.lua')) @('Tooltips') 'Tooltips|tooltips' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Farming.lua')) @('Farming') 'Farming|farming' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\VersionCheck.lua')) @('VersionCheck') 'VersionCheck|VC|vc' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\MarketCatalog.lua')) @('MarketCatalog') 'MarketCatalog|MC|mc|catMod' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\MarketCatalogView.lua')) @('MarketCatalogView') 'MarketCatalogView|catView' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\FarmingOverlay.lua')) @('FarmingOverlay') 'FarmingOverlay|FarmUI|farmUI' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\MinimapButton.lua')) @('MinimapButton') 'MinimapButton|MiniBtn|mb' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\Merchant.lua')) @('Merchant') 'Merchant|Merch|merch' @()

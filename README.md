@@ -32,6 +32,8 @@ Both updaters automatically locate your `_forever_/Interface/AddOns` folder (rem
   - 1-click **Buy Queued Reagents** (strictly when the vendor after Bartering/Rep is cheaper than the AH) plus high-signal alerts for limited-stock vendor flips and `0 on AH` unlisted limited recipes.
 - **Rich Item Tooltips:**
   - AH buyout, Neutral AH prices, expected Disenchant value (hold `Shift` for exact roll odds & stack totals), personal sale rate, and realm-wide alt inventory counts.
+- **Market Catalog (`/wgh items`):**
+  - Searchable standalone catalog of every cached Faction & Neutral AH item without needing the item in your bags—complete with Category & Source filters, full WGH hover tooltips, `Best Source` acquisition comparison (`NPC` vs `Craft` vs `Faction` vs `Neutral`), and an interactive daily price trend mini-sparkline.
 - **Personal Ledger, Net Worth Graph & Gold/Hr Tracker:**
   - Full accounting dashboard (`/wgh`), cross-alt mail transfer reconciliation, smooth net worth history graph, and draggable live **Gold/Hr** farming overlay with rarity chimes.
 
@@ -39,6 +41,7 @@ Both updaters automatically locate your `_forever_/Interface/AddOns` folder (rem
 
 - `/wgh` (or `/goblin`) — Help & command list
 - `/wgh ledger` — Toggle Personal Ledger & Net Worth Dashboard
+- `/wgh items` — Toggle standalone Market Catalog & Price Trend lookup
 - `/wgh shop` — Toggle Crafting Shopping List popout
 - `/wgh farm [start|pause|reset]` — Toggle or control Gold/Hr farming overlay
 - `/wgh config` — Open AddOn Options
@@ -49,8 +52,8 @@ Both updaters automatically locate your `_forever_/Interface/AddOns` folder (rem
 ## Publishing a New Release (Maintainer)
 
 1. Bump the version across `.toc` files and `Core/Init.lua` and run static verification:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 2.6.1
+   ```bash
+   powershell -ExecutionPolicy Bypass -File ./scripts/release.ps1 2.7.0
    ```
 2. Commit, tag, and push (or pass `-Push` to `release.ps1`):
    ```powershell
