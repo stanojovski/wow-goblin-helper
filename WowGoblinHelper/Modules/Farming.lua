@@ -10,8 +10,8 @@ local MAX_TRADABLE_SLOTS = 6       -- slots 1..6 only (slot 7 is "Will Not Be Tr
 
 local uiCallback = nil
 local overlayVisible = false
-local pendingUncached = {}         -- array of { charKey, itemID, itemLink, qty, ts }
-local pendingSoundQuality = 0
+local pendingUncached = {}         -- array of { charKey, itemID, itemLink, qty, ts, silentSound }
+local pendingSoundCopper = 0
 local soundTimerArmed = false
 
 -- Staged live TradeFrame state (preserved across TRADE_CLOSED so ERR_TRADE_COMPLETE commits reliably)
@@ -241,13 +241,18 @@ function Farming:SetSoundEnabled(enabled)
     NotifyUI()
 end
 
-function Farming:GetSoundKitForQuality(quality)
-    if not quality or quality < 2 then
+local SOUND_TIER_1G_COPPER  = 10000  -- 1g .. < 3g: Gold Coin Jingle (120)
+local SOUND_TIER_3G_COPPER  = 30000  -- 3g .. < 10g: 200% Bonus Jackpot Chime (72548)
+local SOUND_TIER_10G_COPPER = 100000 -- 10g+: Legendary Loot Toast (63971)
+
+function Farming:GetSoundKitForCopper(copper)
+    local val = tonumber(copper) or 0
+    if val < SOUND_TIER_1G_COPPER then
         return nil, nil
     end
-    if quality == 2 then
+    if val < SOUND_TIER_3G_COPPER then
         return (SOUNDKIT and SOUNDKIT.LOOT_WINDOW_COIN_SOUND) or 120, nil
-    elseif quality == 3 then
+    elseif val < SOUND_TIER_10G_COPPER then
         local bluePrimary = (SOUNDKIT and SOUNDKIT.UI_MISSION_200_PERCENT) or 72548
         local blueFallback = (SOUNDKIT and SOUNDKIT.AUCTION_WINDOW_OPEN) or 5274
         return bluePrimary, blueFallback
@@ -257,27 +262,31 @@ function Farming:GetSoundKitForQuality(quality)
     return primary, fallback
 end
 
-function Farming:QueueRaritySound(quality)
-    if not quality or quality < 2 then
+function Farming:GetPendingSoundCopper()
+    return pendingSoundCopper
+end
+
+-- Accumulates combined copper value across all items looted in a single click burst (0.15s coalescing window)
+function Farming:QueueValueSound(addedCopper)
+    local val = tonumber(addedCopper) or 0
+    if val <= 0 then
         return
     end
     local sess = self:GetSession()
     if sess.state ~= "RUNNING" or not overlayVisible or not self:IsSoundEnabled() then
         return
     end
-    if quality > pendingSoundQuality then
-        pendingSoundQuality = quality
-    end
+    pendingSoundCopper = pendingSoundCopper + val
     if soundTimerArmed or not PlaySound then
         return
     end
     soundTimerArmed = true
     WGH.Compat.After(0.15, function()
         soundTimerArmed = false
-        local q = pendingSoundQuality
-        pendingSoundQuality = 0
-        if q >= 2 and PlaySound and overlayVisible and self:IsSoundEnabled() and self:GetSession().state == "RUNNING" then
-            local primary, fallback = self:GetSoundKitForQuality(q)
+        local clickCopper = pendingSoundCopper
+        pendingSoundCopper = 0
+        if clickCopper >= SOUND_TIER_1G_COPPER and PlaySound and overlayVisible and self:IsSoundEnabled() and self:GetSession().state == "RUNNING" then
+            local primary, fallback = self:GetSoundKitForCopper(clickCopper)
             if primary then
                 local ok, willPlay = pcall(PlaySound, primary, "Master")
                 if (not ok or willPlay == false) and fallback then
@@ -334,6 +343,7 @@ function Farming:StartSession(nowTs)
     sess.bestDrop = nil
     WGH.Utils.Wipe(sess.feed)
     WGH.Utils.Wipe(pendingUncached)
+    pendingSoundCopper = 0
     self:SyncRuntimeEvents()
     NotifyUI()
 end
@@ -350,6 +360,7 @@ function Farming:PauseSession(nowTs)
     sess.startedAt = nil
     sess.lastActivityAt = nowTs
     sess.state = "PAUSED"
+    pendingSoundCopper = 0
     self:SyncRuntimeEvents()
     NotifyUI()
 end
@@ -379,6 +390,7 @@ function Farming:StopSession(nowTs)
     sess.startedAt = nil
     sess.lastActivityAt = nowTs
     WGH.Utils.Wipe(pendingUncached)
+    pendingSoundCopper = 0
     -- If nothing was recorded at all, return straight to IDLE; otherwise freeze final summary in STOPPED
     local hasData = (sess.accumulatedSec > 0) or ((sess.itemCopper or 0) > 0) or ((sess.rawCopper or 0) > 0) or (#sess.feed > 0)
     sess.state = hasData and "STOPPED" or "IDLE"
@@ -445,6 +457,7 @@ function Farming:RecordLootedItem(itemID, itemLink, qty, nowTs, silentSound)
             itemLink = itemLink,
             qty = qty,
             ts = nowTs,
+            silentSound = (silentSound == true),
         }
         self:SyncRuntimeEvents()
         WGH.Compat.RequestLoadItemData(itemID)
@@ -474,7 +487,7 @@ function Farming:RecordLootedItem(itemID, itemLink, qty, nowTs, silentSound)
     })
 
     if not silentSound then
-        self:QueueRaritySound(quality)
+        self:QueueValueSound(totalCopper)
     end
     NotifyUI()
     return true
@@ -570,7 +583,7 @@ function Farming:ApplyCompletedTrade(playerItems, targetItems, playerMoney, targ
         for slot = 1, MAX_TRADABLE_SLOTS do
             local it = targetItems[slot]
             if it and it.itemID and (it.qty or 0) > 0 then
-                self:RecordLootedItem(it.itemID, it.itemLink, it.qty, nowTs)
+                self:RecordLootedItem(it.itemID, it.itemLink, it.qty, nowTs, true)
             end
         end
     end
@@ -759,8 +772,8 @@ function Farming:OnItemInfoReceived(_, loadedID, success)
                             action = action,
                             ts = p.ts,
                         })
-                        if sess.state == "RUNNING" then
-                            self:QueueRaritySound(details and details.quality or 1)
+                        if sess.state == "RUNNING" and not p.silentSound then
+                            self:QueueValueSound(totalCopper)
                         end
                         anyResolved = true
                     end

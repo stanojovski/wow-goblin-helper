@@ -208,7 +208,7 @@ foreach ($tf in $testFiles) {
     }
 }
 
-$deadSymbols = @('ReplicateItems','GetLiveQueueProgress','GetScanDiagnostics','HasModernAH','GetMaxPossibleValue','listingKey','lastReplicateScan','lastFullScanCount','SetModuleEnabled','GetSelectedIndex','charNames','CalculatePostPlan','CycleItemStackSize','CycleItemDuration','IsVendorFlipCollectible','BuildBagItemKey','blockBelowFloor','hideVendorSupplies','BuildSellingView','RefreshSelling','GetCurrentDealBudgetCopper','dealAffordableOnly','BuildOpenVendorFlips','OnFlipRowClicked')
+$deadSymbols = @('ReplicateItems','GetLiveQueueProgress','GetScanDiagnostics','HasModernAH','GetMaxPossibleValue','listingKey','lastReplicateScan','lastFullScanCount','SetModuleEnabled','GetSelectedIndex','charNames','CalculatePostPlan','CycleItemStackSize','CycleItemDuration','IsVendorFlipCollectible','BuildBagItemKey','blockBelowFloor','hideVendorSupplies','BuildSellingView','RefreshSelling','GetCurrentDealBudgetCopper','dealAffordableOnly','BuildOpenVendorFlips','OnFlipRowClicked','GetSoundKitForQuality','QueueRaritySound')
 foreach ($dead in $deadSymbols) {
     foreach ($f in $files) {
         if ((Split-Path $f -Leaf) -ne 'Database.lua') {

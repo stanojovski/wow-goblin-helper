@@ -253,19 +253,95 @@ function Compat.IsSpellKnown(spellID)
     return false
 end
 
+local cachedPlayerBagIDs = nil
 local cachedBankContainerIDs = nil
 
+-- Pure container-index resolver supporting both modern client 16001 (`ReagentBag = 5`, `BankBag_1..7 = 6..12`,
+-- optional `CharacterBankTab_1..6` / `Reagentbank`) and legacy Classic (`0..4` bags, `-1` + `5..11` bank).
+-- Strictly guarantees zero overlap between carried player bags and bank containers!
+function Compat.BuildContainerIDLists(bagIndexEnum)
+    local bi = type(bagIndexEnum) == "table" and bagIndexEnum or nil
+    local playerIDs = {}
+    local playerSeen = {}
+    local function addPlayer(id)
+        if type(id) == "number" and not playerSeen[id] then
+            playerSeen[id] = true
+            playerIDs[#playerIDs + 1] = id
+        end
+    end
+
+    if bi then
+        addPlayer(bi.Backpack ~= nil and bi.Backpack or 0)
+        for i = 1, 4 do
+            addPlayer(bi["Bag_" .. i] ~= nil and bi["Bag_" .. i] or i)
+        end
+        if type(bi.ReagentBag) == "number" then
+            addPlayer(bi.ReagentBag)
+        end
+    else
+        for id = 0, 4 do
+            addPlayer(id)
+        end
+    end
+
+    local bankIDs = {}
+    local bankSeen = {}
+    local function addBank(id)
+        if type(id) == "number" and not playerSeen[id] and not bankSeen[id] then
+            bankSeen[id] = true
+            bankIDs[#bankIDs + 1] = id
+        end
+    end
+
+    if bi then
+        addBank(bi.Bank ~= nil and bi.Bank or -1)
+        if type(bi.Reagentbank) == "number" then
+            addBank(bi.Reagentbank)
+        elseif type(bi.ReagentBank) == "number" then
+            addBank(bi.ReagentBank)
+        end
+        local hasExplicitBankBags = false
+        for i = 1, 7 do
+            local bId = bi["BankBag_" .. i] or bi["Bankbag_" .. i]
+            if type(bId) == "number" then
+                hasExplicitBankBags = true
+                addBank(bId)
+            end
+        end
+        if not hasExplicitBankBags then
+            local startBag = (type(bi.ReagentBag) == "number") and (bi.ReagentBag + 1) or 5
+            for id = startBag, startBag + 6 do
+                addBank(id)
+            end
+        end
+        for i = 1, 6 do
+            local tabId = bi["CharacterBankTab_" .. i]
+            if type(tabId) == "number" then
+                addBank(tabId)
+            end
+        end
+    else
+        addBank(-1)
+        for id = 5, 11 do
+            addBank(id)
+        end
+    end
+
+    return playerIDs, bankIDs
+end
+
+function Compat.GetPlayerBagIDs()
+    if not cachedPlayerBagIDs then
+        cachedPlayerBagIDs, cachedBankContainerIDs = Compat.BuildContainerIDLists(Enum and Enum.BagIndex)
+    end
+    return cachedPlayerBagIDs
+end
+
 function Compat.GetBankContainerIDs()
-    if cachedBankContainerIDs then
-        return cachedBankContainerIDs
+    if not cachedBankContainerIDs then
+        cachedPlayerBagIDs, cachedBankContainerIDs = Compat.BuildContainerIDLists(Enum and Enum.BagIndex)
     end
-    local mainBank = (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or -1
-    local ids = { mainBank }
-    for bag = 5, 11 do
-        ids[#ids + 1] = bag
-    end
-    cachedBankContainerIDs = ids
-    return ids
+    return cachedBankContainerIDs
 end
 
 local cachedHasEnchanting = nil

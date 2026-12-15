@@ -5,10 +5,14 @@ local WGH = ns.WGH
 local FarmingOverlay = WGH:RegisterModule("FarmingOverlay", {})
 
 local OVERLAY_WIDTH = 348
-local OVERLAY_HEIGHT = 374
+local OVERLAY_HEIGHT = 380
 local MAX_VISIBLE_ROWS = 10
 local ROW_HEIGHT = 19
 local TICK_INTERVAL_SEC = 0.5
+
+local HERO_GOLD   = "|TInterface\\MoneyFrame\\UI-GoldIcon:15:15:2:0|t"
+local HERO_SILVER = "|TInterface\\MoneyFrame\\UI-SilverIcon:15:15:2:0|t"
+local HERO_COPPER = "|TInterface\\MoneyFrame\\UI-CopperIcon:15:15:2:0|t"
 
 local QUALITY_HEX = {
     [0] = "9d9d9d",
@@ -53,6 +57,19 @@ local function FormatClock(seconds)
     local mins = math.floor((seconds % 3600) / 60)
     local secs = seconds % 60
     return string.format("%02d:%02d:%02d", hrs, mins, secs)
+end
+
+local function FormatHeroMoney(copper)
+    copper = math.max(0, WGH.Utils.Round(tonumber(copper) or 0))
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    if g > 0 then
+        return string.format("|cfffff6cc%d|r%s |cffffffff%d|r%s |cffffffff%d|r%s", g, HERO_GOLD, s, HERO_SILVER, c, HERO_COPPER)
+    elseif s > 0 then
+        return string.format("|cffffffff%d|r%s |cffffffff%d|r%s", s, HERO_SILVER, c, HERO_COPPER)
+    end
+    return string.format("|cffffffff%d|r%s", c, HERO_COPPER)
 end
 
 local function FormatEntryDisplay(entry)
@@ -295,9 +312,13 @@ function FarmingOverlay:BuildPanel()
             return
         end
         GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
-        GameTooltip:AddLine("|cffffd100Loot Rarity Chimes|r")
-        GameTooltip:AddLine("Plays rarity sounds for Uncommon (Green), Rare (Blue), and Epic+ drops while this overlay is open and RUNNING.", 0.85, 0.85, 0.85, true)
-        GameTooltip:AddLine("Gray & White drops are always silent.", 0.65, 0.65, 0.65, true)
+        GameTooltip:AddLine("|cffffd100Loot Value Chimes|r")
+        GameTooltip:AddLine("Plays a chime based on the combined worth of items looted in a click while open and RUNNING:", 0.85, 0.85, 0.85, true)
+        GameTooltip:AddLine("  |cff999999< 1g:|r Silent", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("  |cff1eff001g – 3g:|r Coin Jingle", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("  |cff0099ff3g – 10g:|r Bonus Jackpot Chime", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("  |cffa335ee10g+:|r Legendary Loot Toast", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Raw coin loots & player trades are always silent.", 0.65, 0.65, 0.65, true)
         GameTooltip:Show()
     end)
     soundBtn:SetScript("OnLeave", function()
@@ -311,11 +332,11 @@ function FarmingOverlay:BuildPanel()
     timerText:SetJustifyH("RIGHT")
     timerText:SetText("00:00:00")
 
-    -- Stats Box (y = -64 .. -144)
+    -- Stats Box (y = -64 .. -150)
     local statsBg = panel:CreateTexture(nil, "BACKGROUND")
     statsBg:SetPoint("TOPLEFT", 12, -64)
     statsBg:SetPoint("TOPRIGHT", -12, -64)
-    statsBg:SetHeight(80)
+    statsBg:SetHeight(86)
     statsBg:SetColorTexture(0.03, 0.02, 0.02, 0.68)
 
     local statsTopLine = panel:CreateTexture(nil, "ARTWORK")
@@ -330,61 +351,61 @@ function FarmingOverlay:BuildPanel()
     statsBotLine:SetHeight(1)
     statsBotLine:SetColorTexture(0.45, 0.36, 0.18, 0.7)
 
-    local gphLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    gphLabel:SetPoint("TOPLEFT", 18, -70)
-    gphLabel:SetText("|cffffd100Gold / Hr:|r")
+    local totalLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    totalLabel:SetPoint("TOPLEFT", 18, -71)
+    totalLabel:SetText("|cffffd100Session Total:|r")
 
-    gphValueText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightMedium")
-    gphValueText:SetPoint("TOPRIGHT", -18, -70)
+    totalValueText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    totalValueText:SetPoint("TOPRIGHT", -18, -69)
+    totalValueText:SetJustifyH("RIGHT")
+    totalValueText:SetText(FormatHeroMoney(0))
+
+    local gphLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    gphLabel:SetPoint("TOPLEFT", 18, -95)
+    gphLabel:SetText("|cffccccccGold / Hr:|r")
+
+    gphValueText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gphValueText:SetPoint("TOPRIGHT", -18, -95)
     gphValueText:SetJustifyH("RIGHT")
     gphValueText:SetText(WGH.Utils.FormatMoney(0))
 
-    local totalLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    totalLabel:SetPoint("TOPLEFT", 18, -90)
-    totalLabel:SetText("|cffddddddSession Total:|r")
-
-    totalValueText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    totalValueText:SetPoint("TOPRIGHT", -18, -90)
-    totalValueText:SetJustifyH("RIGHT")
-    totalValueText:SetText(WGH.Utils.FormatMoney(0))
-
     breakdownText = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    breakdownText:SetPoint("TOPLEFT", 18, -108)
-    breakdownText:SetPoint("TOPRIGHT", -18, -108)
+    breakdownText:SetPoint("TOPLEFT", 18, -114)
+    breakdownText:SetPoint("TOPRIGHT", -18, -114)
     breakdownText:SetJustifyH("LEFT")
     breakdownText:SetWordWrap(false)
 
     bestDropText = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    bestDropText:SetPoint("TOPLEFT", 18, -125)
-    bestDropText:SetPoint("TOPRIGHT", -18, -125)
+    bestDropText:SetPoint("TOPLEFT", 18, -131)
+    bestDropText:SetPoint("TOPRIGHT", -18, -131)
     bestDropText:SetJustifyH("LEFT")
     bestDropText:SetWordWrap(false)
 
     -- 10-Item FIFO Feed Header & Rows
     local feedHeaderLeft = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    feedHeaderLeft:SetPoint("TOPLEFT", 14, -150)
+    feedHeaderLeft:SetPoint("TOPLEFT", 14, -156)
     feedHeaderLeft:SetText("|cffffd100Recent Loot (Last 10 Clicks)|r")
 
     local feedHeaderRight = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    feedHeaderRight:SetPoint("TOPRIGHT", -14, -150)
+    feedHeaderRight:SetPoint("TOPRIGHT", -14, -156)
     feedHeaderRight:SetText("Click Worth")
 
     local feedDiv = panel:CreateTexture(nil, "ARTWORK")
-    feedDiv:SetPoint("TOPLEFT", 12, -165)
-    feedDiv:SetPoint("TOPRIGHT", -12, -165)
+    feedDiv:SetPoint("TOPLEFT", 12, -171)
+    feedDiv:SetPoint("TOPRIGHT", -12, -171)
     feedDiv:SetHeight(1)
     feedDiv:SetColorTexture(0.40, 0.32, 0.16, 0.65)
 
     emptyFeedText = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    emptyFeedText:SetPoint("TOPLEFT", 20, -246)
-    emptyFeedText:SetPoint("TOPRIGHT", -20, -246)
+    emptyFeedText:SetPoint("TOPLEFT", 20, -252)
+    emptyFeedText:SetPoint("TOPRIGHT", -20, -252)
     emptyFeedText:SetJustifyH("CENTER")
     emptyFeedText:SetText("Click Start to track Gold/Hr & personal loot clicks.")
 
     for i = 1, MAX_VISIBLE_ROWS do
         local row = CreateFrame("Button", nil, panel)
-        row:SetPoint("TOPLEFT", 12, -167 - ((i - 1) * ROW_HEIGHT))
-        row:SetPoint("TOPRIGHT", -12, -167 - ((i - 1) * ROW_HEIGHT))
+        row:SetPoint("TOPLEFT", 12, -173 - ((i - 1) * ROW_HEIGHT))
+        row:SetPoint("TOPRIGHT", -12, -173 - ((i - 1) * ROW_HEIGHT))
         row:SetHeight(ROW_HEIGHT)
 
         if i % 2 == 0 then
@@ -477,7 +498,7 @@ function FarmingOverlay:Refresh()
 
     timerText:SetText(FormatClock(snap.elapsedSec))
     gphValueText:SetText(WGH.Utils.FormatMoney(snap.gphCopper))
-    totalValueText:SetText(WGH.Utils.FormatMoney(snap.totalCopper))
+    totalValueText:SetText(FormatHeroMoney(snap.totalCopper))
 
     breakdownText:SetText(string.format(
         "|cffaaaaaaItems:|r %s   |cffaaaaaaCoin:|r %s   |cffaaaaaaLoots:|r |cffffffff%d|r",

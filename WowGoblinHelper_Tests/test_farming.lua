@@ -74,18 +74,16 @@ ns.RegisterSuite("Gold/Hr Farming Tracker, Group Loot & Trade Reconciliation", f
     assertEq(Farming.ParseSelfMoneyMessage("Your share of the loot is 5 Silver, 20 Copper. (52 Copper deposited to guild bank)"), 520, "Guild bank bonus parenthetical is stripped before parsing coin")
     assertEq(Farming.ParseSelfMoneyMessage("TankGuy loots 10 Gold"), 0, "Non-personal money text returns 0")
 
-    -- 3. Rarity Dopamine Sound Mapping
-    local sGray = Farming:GetSoundKitForQuality(0)
-    local sWhite = Farming:GetSoundKitForQuality(1)
-    local sGreen = Farming:GetSoundKitForQuality(2)
-    local sBlue = Farming:GetSoundKitForQuality(3)
-    local sEpic, sEpicFallback = Farming:GetSoundKitForQuality(4)
-    assertEq(sGray, nil, "Gray junk plays no sound")
-    assertEq(sWhite, nil, "Normal white items play no sound")
-    assertEq(sGreen, 120, "Uncommon green items play Gold Coin Jingle (120)")
-    assertEq(sBlue, 72548, "Rare blue items play 200% Bonus Jackpot Chime (72548)")
-    assertEq(sEpic, 63971, "Epic+ items play Legendary Loot Toast (63971)")
-    assertEq(sEpicFallback ~= nil, true, "Epic+ sound kit defines a safe Classic fallback")
+    -- 3. Copper-Value Sound Tier Mapping (<1g Silent, 1-3g Green Coin, 3-10g Blue Jackpot, 10g+ Epic Toast)
+    assertEq(Farming:GetSoundKitForCopper(0), nil, "0c plays no sound")
+    assertEq(Farming:GetSoundKitForCopper(9999), nil, "99s 99c (< 1g) plays no sound")
+    assertEq(Farming:GetSoundKitForCopper(10000), 120, "Exact 1g (10000c) plays Gold Coin Jingle (120)")
+    assertEq(Farming:GetSoundKitForCopper(29999), 120, "2g 99s 99c (< 3g) plays Gold Coin Jingle (120)")
+    assertEq(Farming:GetSoundKitForCopper(30000), 72548, "Exact 3g (30000c) plays 200% Bonus Jackpot Chime (72548)")
+    assertEq(Farming:GetSoundKitForCopper(99999), 72548, "9g 99s 99c (< 10g) plays 200% Bonus Jackpot Chime (72548)")
+    local sEpic, sEpicFallback = Farming:GetSoundKitForCopper(100000)
+    assertEq(sEpic, 63971, "10g+ (100000c) plays Legendary Loot Toast (63971)")
+    assertEq(sEpicFallback ~= nil, true, "10g+ sound kit defines a safe Classic fallback")
 
     -- Stub WGH.Compat.GetItemInfo & PlayerHasEnchanting cleanly for deterministic valuation tests
     local Compat = targetWGH.Compat
@@ -153,6 +151,8 @@ ns.RegisterSuite("Gold/Hr Farming Tracker, Group Loot & Trade Reconciliation", f
 
         -- 5. Per-Click Non-Merging 10-Item FIFO Feed + Play/Pause/Resume/Stop Lifecycle & Scoped Events
         local Events = targetWGH.Events
+        local FarmUI = targetWGH:GetModule("FarmingOverlay")
+        local wasOverlayShown = (FarmUI and FarmUI.IsShown and FarmUI:IsShown()) and true or false
         Farming:SetOverlayVisible(false)
         Farming:StartSession(liveTs)
         assertEq(Farming:GetSession().state, "RUNNING", "StartSession sets state to RUNNING")
@@ -257,6 +257,39 @@ ns.RegisterSuite("Gold/Hr Farming Tracker, Group Loot & Trade Reconciliation", f
         assertEq(#snapTradeB.feed, 2, "Trading away full stack removes Shadowfang row from FIFO feed")
         assertEq(snapTradeB.itemCopper, 3300, "Shadowfang worth (500g) is deducted cleanly from session itemCopper")
         assertEq(snapTradeB.bestDrop and snapTradeB.bestDrop.itemID, 880003, "Best Drop recomputes to 1800c green bracer after Shadowfang is traded away")
+
+        -- 7. Combined-Click Value Sound Accumulation + Strictly Silent Trades & Raw Coin
+        local origAfter = Compat.After
+        local origSoundEnabled = Farming:IsSoundEnabled()
+        Compat.After = function() end -- Hold 0.15s burst window open deterministically without playing audio
+        Farming:SetSoundEnabled(true)
+        Farming:SetOverlayVisible(true)
+        Farming:StartSession(liveTs + 7000)
+
+        -- Two sub-1g loot lines in the same auto-loot click (4x15s = 60s + 3x15s = 45s) combine to 1g 05s (10500c)!
+        Farming:RecordLootedItem(880001, LINK_FLOWER, 4, liveTs + 7001)
+        assertEq(Farming:GetPendingSoundCopper(), 6000, "First sub-1g item in click stages 60s (6000c)")
+        Farming:RecordLootedItem(880001, LINK_FLOWER, 3, liveTs + 7001)
+        assertEq(Farming:GetPendingSoundCopper(), 10500, "Second item in same click combines total click worth to 1g 05s (10500c)")
+        assertEq(Farming:GetSoundKitForCopper(Farming:GetPendingSoundCopper()), 120, "Combined 1g 05s click crosses into 1g-3g Coin Jingle tier")
+
+        -- Reset burst via StartSession and verify raw coin + 500g player trades stay 100% silent (0 pendingSoundCopper)
+        Farming:StartSession(liveTs + 7010)
+        Farming:RecordRawMoney(250000, liveTs + 7011) -- 25g raw coin
+        assertEq(Farming:GetPendingSoundCopper(), 0, "25g raw coin loot stays strictly silent")
+        Farming:ApplyCompletedTrade(
+            {},
+            { [1] = { itemID = 880004, itemLink = LINK_BLUE, qty = 1 } }, -- 500g Shadowfang traded in
+            0,
+            500000, -- +50g traded coin
+            liveTs + 7012
+        )
+        assertEq(Farming:GetPendingSoundCopper(), 0, "500g traded item + 50g traded coin stay strictly silent")
+
+        Farming:StopSession(liveTs + 7020)
+        Farming:SetSoundEnabled(origSoundEnabled)
+        Farming:SetOverlayVisible(wasOverlayShown)
+        Compat.After = origAfter
     end)
 
     Compat.GetItemInfo = origGetItemInfo

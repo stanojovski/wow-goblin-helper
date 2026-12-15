@@ -289,7 +289,7 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
     assertEq(okWarm, true, "WarmBagItemsForAH executes cleanly across live bags (" .. tostring(warmErr or "ok") .. ")")
 
     local realLoc = nil
-    for b = 0, 4 do
+    for _, b in ipairs(targetWGH.Compat.GetPlayerBagIDs()) do
         local nSlots = targetWGH.Compat.GetContainerNumSlots(b)
         for s = 1, nSlots do
             local id, cnt = targetWGH.Compat.GetContainerItemMinimal(b, s)
@@ -548,4 +548,25 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
     targetWGH.Print = origPrintVC
     VC:ResetSessionNoticeForTest()
     assertEq(okVC, true, "VersionCheck test suite executed cleanly: " .. tostring(vcErr))
+
+    -- 18. Client 16001 ReagentBag (Slot 5 / Herb Bag) vs BankBag_1..7 (Slots 6..12) Disjoint Container Resolution
+    local modernP, modernB = Compat.BuildContainerIDLists({
+        Backpack = 0, Bag_1 = 1, Bag_2 = 2, Bag_3 = 3, Bag_4 = 4, ReagentBag = 5,
+        Bank = -1, Reagentbank = -3,
+        BankBag_1 = 6, BankBag_2 = 7, BankBag_3 = 8, BankBag_4 = 9, BankBag_5 = 10, BankBag_6 = 11, BankBag_7 = 12,
+    })
+    assertEq(#modernP, 6, "Modern 16001 player bags include all 6 carried slots (0..4 + ReagentBag/HerbBag slot 5)")
+    assertEq(modernP[6], 5, "Slot 5 (ReagentBag / Cenarion Herb Bag) is classified as a carried player bag")
+    local modernBankHas5 = false
+    local modernBankHas12 = false
+    for _, bid in ipairs(modernB) do
+        if bid == 5 then modernBankHas5 = true end
+        if bid == 12 then modernBankHas12 = true end
+    end
+    assertEq(modernBankHas5, false, "Slot 5 carried bag is strictly excluded from bank containers (fixes '109 bank' & '4 bank' bug)")
+    assertEq(modernBankHas12, true, "7th bank bag (BankBag_7 = 12) is included in modern 16001 bank containers")
+
+    local classicP, classicB = Compat.BuildContainerIDLists(nil)
+    assertEq(#classicP, 5, "Legacy Classic fallback keeps 5 player bags (0..4)")
+    assertEq(#classicB, 8, "Legacy Classic fallback keeps 8 bank containers (-1 + 5..11)")
 end)

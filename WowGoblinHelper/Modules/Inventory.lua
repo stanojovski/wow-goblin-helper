@@ -142,7 +142,7 @@ function Inventory:ScanBags()
 
     local bags = WGH.Utils.Wipe(rec.bags)
     rec.bags = bags
-    for bagID = 0, 4 do
+    for _, bagID in ipairs(WGH.Compat.GetPlayerBagIDs()) do
         local numSlots = WGH.Compat.GetContainerNumSlots(bagID)
         for slot = 1, numSlots do
             local itemID, count = WGH.Compat.GetContainerItemMinimal(bagID, slot)
@@ -150,6 +150,11 @@ function Inventory:ScanBags()
                 bags[itemID] = (bags[itemID] or 0) + count
             end
         end
+    end
+
+    -- Moving items in/out of Bank Bags (6..12) fires BAG_UPDATE_DELAYED rather than PLAYERBANKSLOTS_CHANGED
+    if bankOpen then
+        self:ScanBank()
     end
 
     local cq = WGH:GetModule("CraftingQueue")
@@ -162,6 +167,7 @@ function Inventory:OnBankOpened()
     local E = WGH.Events
     E:Register("BANKFRAME_CLOSED", self, self.OnBankClosed)
     E:Register("PLAYERBANKSLOTS_CHANGED", self, self.OnBankChanged)
+    E:Register("PLAYERREAGENTBANKSLOTS_CHANGED", self, self.OnBankChanged)
     bankOpen = true
     self:ScanBank()
 end
@@ -170,6 +176,7 @@ function Inventory:OnBankClosed()
     local E = WGH.Events
     E:Unregister("BANKFRAME_CLOSED", self)
     E:Unregister("PLAYERBANKSLOTS_CHANGED", self)
+    E:Unregister("PLAYERREAGENTBANKSLOTS_CHANGED", self)
     bankOpen = false
 end
 

@@ -118,7 +118,7 @@ function AH:WarmBagItemsForAH(forceForTest)
     local hasAH = C_AuctionHouse ~= nil
     local canWarmKey = hasAH and C_AuctionHouse.GetItemKeyFromItem and C_AuctionHouse.GetItemKeyInfo
 
-    for bag = 0, 4 do
+    for _, bag in ipairs(WGH.Compat.GetPlayerBagIDs()) do
         local slots = WGH.Compat.GetContainerNumSlots(bag)
         for slot = 1, slots do
             local itemID, count, link, _, isBound = WGH.Compat.GetContainerItemMinimal(bag, slot)
