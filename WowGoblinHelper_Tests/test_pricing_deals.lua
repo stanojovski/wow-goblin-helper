@@ -227,21 +227,26 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
     assertEq(Pricing:GetMinBuyout(999041), 6000, "0-buyout suffix promotes next suffix price")
     assertEq(Pricing:GetItemData(999041).unverified, true, "0-buyout suffix does NOT falsely mark next suffix verified")
 
-    -- Neutral AH -> Faction AH cross-market arbitrage
+    -- Neutral AH -> Faction AH cross-market arbitrage (strictly requires live Faction minBuyout + 1.5x anti-spike cap)
     local dN2FDay1 = Arb:EvaluateNeutralToFaction(999030, 10000, 20000, nil, 1, 0)
     assertEq(dN2FDay1 and dN2FDay1.dealType, "NEUTRAL", "Neutral->Faction works immediately on Day 1 with live Faction buyout")
     assertEq(dN2FDay1 and dN2FDay1.estProfit, 9000, "Neutral->Faction computes exact profit after 5% Faction cut")
-    assertEq(Arb:EvaluateNeutralToFaction(999031, 10000, 500000, 6000, 1, 4), nil, "Neutral->Faction caps single-day Faction spike against multi-day market value")
+    assertEq(Arb:EvaluateNeutralToFaction(999031, 10000, 500000, 6000, 1, 4), nil, "Neutral->Faction caps single-day Faction spike against 1.5x multi-day market value")
+    local dSaltLive = Arb:EvaluateNeutralToFaction(15409, 200000, 230000, 332728, 144, 5)
+    assertEq(dSaltLive and dSaltLive.refValue, 230000, "Neutral->Faction uses real 23g live minBuyout rather than higher 33g27s 14d Market")
     assertEq(Arb:EvaluateNeutralToFaction(999032, 25000, 10000, 10000, 1, 5), nil, "Neutral->Faction strictly ignores reverse direction (Neutral > Faction)")
-    assertEq(Arb:EvaluateNeutralToFaction(999033, 5000, nil, 50000, 1, 1), nil, "Neutral->Faction blocks sold-out Faction fallback when < 2 days history")
-    local dSoldOutWithHist = Arb:EvaluateNeutralToFaction(999033, 5000, nil, 50000, 1, 3)
-    assertEq(dSoldOutWithHist and dSoldOutWithHist.estProfit, 42500, "Neutral->Faction allows sold-out Faction fallback with >= 2 days history")
+    assertEq(Arb:EvaluateNeutralToFaction(999033, 5000, nil, 50000, 1, 1), nil, "Neutral->Faction rejects missing Faction minBuyout (< 2 days history)")
+    assertEq(Arb:EvaluateNeutralToFaction(15409, 200000, nil, 332728, 144, 6), nil, "Neutral->Faction never invents phantom deal from 14d Market when minBuyout is nil")
 
     local nowN2F = time()
     local todayDK = U.GetDayKey(nowN2F)
     targetWGH.realmDB = {
         lastFullScan = nowN2F,
         prices = {
+            [15409] = {
+                minBuyout = 230000, marketValue = 332728, quantity = 40, lastSeen = nowN2F - 300,
+                daily = { [todayDK - 2] = 350000, [todayDK - 1] = 320000, [todayDK] = 230000 },
+            },
             [999050] = {
                 minBuyout = 100, marketValue = 200000, unverified = true, lastSeen = nowN2F - 600,
                 daily = { [todayDK - 3] = 200000, [todayDK - 2] = 200000, [todayDK - 1] = 200000 },
@@ -255,6 +260,7 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
     targetWGH.neutralDB = {
         lastFullScan = nowN2F - (6 * 3600),
         prices = {
+            [15409] = { minBuyout = 217749, quantity = 135, lastSeen = nowN2F - (6 * 3600) },
             [999050] = { minBuyout = 50000, quantity = 1, lastSeen = nowN2F - (6 * 3600) },
             [999051] = { minBuyout = 30000, quantity = 2, lastSeen = nowN2F - (6 * 3600) },
             [999052] = { minBuyout = 500, lastSeen = nowN2F - 600 },
@@ -263,11 +269,52 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
     Pricing:GetSessionMeta(999052, targetWGH.neutralDB, true).suffixes = { [759] = 500 }
     Arb:InvalidateCache()
     local n2fDeals = Arb:ScanNeutralToFactionDeals(true)
-    assertEq(#n2fDeals, 2, "ScanNeutralToFactionDeals keeps 6h Neutral scan, sold-out Faction item, ignores unverified Faction bid & skips suffix greens")
-    assertEq(n2fDeals[1] and n2fDeals[1].itemID, 999050, "Unverified 1s Faction bid did not hide +14g Neutral->Fac deal")
-    assertEq(n2fDeals[1] and n2fDeals[1].estProfit, 140000, "Neutral->Fac uses 20g Faction 14d Market when Faction minBuyout is unverified")
-    assertEq(n2fDeals[2] and n2fDeals[2].itemID, 999051, "Sold-out Faction item (>48h unseen) with 14d history surfaces in Neutral->Fac")
-    assertEq(n2fDeals[2] and n2fDeals[2].estProfit, 65000, "Sold-out Faction item computes exact +6g50s profit against 14d Market")
+    assertEq(#n2fDeals, 1, "ScanNeutralToFactionDeals surfaces only confirmed live buyouts while excluding nil/unverified & suffix greens")
+    assertEq(n2fDeals[1] and n2fDeals[1].itemID, 15409, "Confirmed Refined Deeprock Salt surfaces immediately with live 23g Faction refValue")
+    assertEq(n2fDeals[1] and n2fDeals[1].estProfit, 751, "Refined Deeprock Salt computes exact +7s51c net profit after 5% cut")
+    local n2fVerifyCand = Arb:GetNextUnverifiedCandidate("NEUTRAL")
+    assertEq(n2fVerifyCand and n2fVerifyCand.itemID, 999050, "Unverified 1s Faction bid queues for Stage-2 buyout verification without showing fake 14d deal first")
+    Pricing:RecordItemSnapshot(999050, { 200000 }, 1, nowN2F, targetWGH.realmDB, false, "VERIFIED")
+    Arb:InvalidateCache()
+    local n2fAfterVerify = Arb:ScanNeutralToFactionDeals(true)
+    assertEq(#n2fAfterVerify, 2, "Once Faction non-commodity buyout is verified at 20g, Neutral->Fac deal surfaces cleanly")
+    assertEq(n2fAfterVerify[1] and n2fAfterVerify[1].itemID, 999050, "Verified +14g non-commodity deal ranks above +7s51c salt deal")
+    assertEq(n2fAfterVerify[1] and n2fAfterVerify[1].estProfit, 140000, "Verified Faction buyout computes exact +14g profit")
+
+    -- Scan Hijack Protection & Incomplete Search-Clear Guards
+    assertEq(Pricing.ShouldEvictAfterFullScan(true, nowN2F, 4200, 7900, false), true, "Healthy Faction Full Scan (4200/7900 unique items) is allowed to evict sold-out buyouts")
+    assertEq(Pricing.ShouldEvictAfterFullScan(false, nowN2F, 7900, 7900, false), false, "External/hijacked browse query (cleanQuery=false) never evicts minBuyouts")
+    assertEq(Pricing.ShouldEvictAfterFullScan(true, nowN2F, 12, 7900, false), false, "Truncated 1-page Faction response (12/7900 items) blocks catastrophic mass-eviction")
+    assertEq(Pricing.ShouldEvictAfterFullScan(true, nowN2F, 18, 320, true), true, "Neutral AH Full Scan allows small active listing counts")
+    assertEq(Pricing:OnExternalBrowseQuery(), false, "OnExternalBrowseQuery is a no-op when no scan is running")
+    Pricing._state.browseScanActive = true
+    assertEq(Pricing:OnExternalBrowseQuery(), true, "OnExternalBrowseQuery aborts active browse scan on mid-scan user search")
+    assertEq(Pricing:IsScanBusy(), false, "Active browse scan is cleanly stopped after external browse query")
+
+    Pricing:RecordItemSnapshot(15409, { 230000 }, 40, nowN2F, targetWGH.realmDB, false, "VERIFIED")
+    Pricing:OnCommodityResults(nil, 15409, {
+        GetNumCommoditySearchResults = function() return 0 end,
+        HasFullCommoditySearchResults = function() return false end,
+    })
+    assertEq(Pricing:GetMinBuyout(15409), 230000, "In-flight 0-count commodity search event (hasFull=false) preserves 23g minBuyout")
+    Pricing:OnCommodityResults(nil, 15409, {
+        GetNumCommoditySearchResults = function() return 0 end,
+        HasFullCommoditySearchResults = function() return true end,
+    })
+    assertEq(Pricing:GetMinBuyout(15409), nil, "Completed 0-count commodity search event (hasFull=true) clears genuinely sold-out minBuyout")
+
+    local testItemKey = { itemID = 999060, itemLevel = 60, itemSuffix = 0, battlePetSpeciesID = 0 }
+    Pricing:RecordItemSnapshot(999060, { 1097300 }, 2, nowN2F, targetWGH.realmDB, false, "VERIFIED", nil, testItemKey)
+    Pricing:OnItemSearchResults(nil, testItemKey, {
+        GetNumItemSearchResults = function() return 0 end,
+        HasFullItemSearchResults = function() return false end,
+    })
+    assertEq(Pricing:GetMinBuyout(999060), 1097300, "In-flight 0-count item search event (hasFull=false) preserves 109g73s minBuyout")
+    Pricing:OnItemSearchResults(nil, testItemKey, {
+        GetNumItemSearchResults = function() return 0 end,
+        HasFullItemSearchResults = function() return true end,
+    })
+    assertEq(Pricing:GetMinBuyout(999060), nil, "Completed 0-count item search event (hasFull=true) clears genuinely sold-out item minBuyout")
 
     -- Unverified Bid Protection, Fresh Buyout Preservation & Safe Commodity Pricing
     Pricing:RecordItemSnapshot(999301, { 300000 }, 1, nowTs - 10, nil, false, "BROWSE_UNVERIFIED")

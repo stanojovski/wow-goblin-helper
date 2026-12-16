@@ -183,27 +183,21 @@ function Arbitrage:EvaluateVendorResell(itemID, npcBuyPrice, ahMinBuyout, vendor
 end
 
 -- 2. Neutral -> Faction: Strictly one-way Buy Neutral AH -> Sell Faction AH (5% cut)
--- Works immediately on Day 1 whenever both AHs have verified live buyouts; sold-out Faction fallback requires >=2d history
+-- Requires verified live buyouts on both AHs; caps >1.5x single-day Faction spikes when >=2d history exists
 function Arbitrage:EvaluateNeutralToFaction(itemID, neutralBuyPrice, factionLiveBuyout, factionMarket, quantity, factionHistoryDays)
-    if not itemID or not neutralBuyPrice or neutralBuyPrice <= 0 then
+    if not itemID or not neutralBuyPrice or neutralBuyPrice <= 0 or not factionLiveBuyout or factionLiveBuyout <= 0 then
         return nil
     end
     quantity = (quantity and quantity > 0) and quantity or 1
     factionHistoryDays = factionHistoryDays or 0
 
-    local factionRef = nil
-    if factionLiveBuyout and factionLiveBuyout > 0 then
-        if factionMarket and factionMarket > 0 and factionHistoryDays >= 2 then
-            -- Cap extreme single-day Faction spikes while allowing normal market movement
-            factionRef = math.min(factionLiveBuyout, WGH.Utils.Round(factionMarket * 1.5))
-        else
-            factionRef = factionLiveBuyout
-        end
-    elseif factionMarket and factionMarket > 0 and factionHistoryDays >= 2 then
-        factionRef = factionMarket
+    local factionRef = factionLiveBuyout
+    if factionMarket and factionMarket > 0 and factionHistoryDays >= 2 then
+        -- Cap extreme single-day Faction spikes while allowing normal market movement
+        factionRef = math.min(factionLiveBuyout, WGH.Utils.Round(factionMarket * 1.5))
     end
 
-    if not factionRef or factionRef <= 0 then
+    if factionRef <= 0 then
         return nil
     end
 

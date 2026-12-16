@@ -289,6 +289,19 @@ function AH:OnLiveSearchResult(_, arg)
     if resultID ~= liveQueueWaitingID then
         return
     end
+    if C_AuctionHouse then
+        if type(arg) == "table" then
+            if C_AuctionHouse.GetNumItemSearchResults and (C_AuctionHouse.GetNumItemSearchResults(arg) or 0) == 0
+                and C_AuctionHouse.HasFullItemSearchResults and not C_AuctionHouse.HasFullItemSearchResults(arg) then
+                return
+            end
+        elseif type(arg) == "number" then
+            if C_AuctionHouse.GetNumCommoditySearchResults and (C_AuctionHouse.GetNumCommoditySearchResults(arg) or 0) == 0
+                and C_AuctionHouse.HasFullCommoditySearchResults and not C_AuctionHouse.HasFullCommoditySearchResults(arg) then
+                return
+            end
+        end
+    end
     local myToken = liveQueueToken
     local wasDeals = (liveQueueMode == "DEALS")
     local resolvedEntry = liveQueueWaitingEntry

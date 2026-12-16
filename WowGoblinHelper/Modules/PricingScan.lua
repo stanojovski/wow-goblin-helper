@@ -27,6 +27,9 @@ local lastBrowsePageGetTime = 0
 local browseLastShownPct = 0
 local waitingForThrottleReady = false
 local pendingInitialBrowseQuery = nil
+local sendingInternalBrowse = false
+local browseQueryHooked = false
+local fullScanCleanQuery = false
 
 local singlePriceScratch = { 0 }
 local searchPricesScratch = {}
@@ -39,16 +42,62 @@ local VERIFY_CACHE_TTL = 2700 -- 45 min differential scan reuse window for uncha
 function Pricing:AbortBrowseScan()
     state.browseScanActive = false
     isQuickScan = false
+    scanStartTime = 0
+    fullScanCleanQuery = false
     waitingForThrottleReady = false
     pendingInitialBrowseQuery = nil
     state.scanToken = state.scanToken + 1
 end
 
+local function SendInternalBrowseQuery(query)
+    if not (C_AuctionHouse and C_AuctionHouse.SendBrowseQuery and query) then
+        return
+    end
+    sendingInternalBrowse = true
+    local ok, err = pcall(C_AuctionHouse.SendBrowseQuery, query)
+    sendingInternalBrowse = false
+    if not ok then
+        error(err)
+    end
+end
+
+function Pricing:OnExternalBrowseQuery()
+    if not state.browseScanActive then
+        return false
+    end
+    self:AbortBrowseScan()
+    self:NotifyProgress(false)
+    return true
+end
+
+function Pricing:EnsureBrowseQueryHook()
+    if browseQueryHooked or not hooksecurefunc or not (C_AuctionHouse and type(C_AuctionHouse.SendBrowseQuery) == "function") then
+        return
+    end
+    browseQueryHooked = true
+    hooksecurefunc(C_AuctionHouse, "SendBrowseQuery", function()
+        if not sendingInternalBrowse then
+            self:OnExternalBrowseQuery()
+        end
+    end)
+end
+
+function Pricing.ShouldEvictAfterFullScan(cleanQuery, scanStartTs, uniqueSeen, prevSampleSize, isNeutral)
+    if not cleanQuery or not scanStartTs or scanStartTs <= 0 or not uniqueSeen or uniqueSeen <= 0 then
+        return false
+    end
+    if not isNeutral and (prevSampleSize or 0) >= 500 then
+        local minHealthyUnique = math.max(50, math.floor(prevSampleSize * 0.15))
+        if uniqueSeen < minHealthyUnique then
+            return false
+        end
+    end
+    return true
+end
+
 local function DispatchNextBrowseStep()
     if pendingInitialBrowseQuery then
-        if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
-            C_AuctionHouse.SendBrowseQuery(pendingInitialBrowseQuery)
-        end
+        SendInternalBrowseQuery(pendingInitialBrowseQuery)
     elseif C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults then
         C_AuctionHouse.RequestMoreBrowseResults()
     end
@@ -430,8 +479,12 @@ function Pricing:AdvanceBrowseScan()
     local hasFull = C_AuctionHouse.HasFullBrowseResults and C_AuctionHouse.HasFullBrowseResults()
     if hasFull or not state.ahOpen or not C_AuctionHouse.RequestMoreBrowseResults then
         local wasQuick = isQuickScan
+        local wasCleanFull = (not wasQuick) and fullScanCleanQuery
+        local finishScanStart = scanStartTime
         state.browseScanActive = false
         isQuickScan = false
+        scanStartTime = 0
+        fullScanCleanQuery = false
         waitingForThrottleReady = false
         pendingInitialBrowseQuery = nil
         local finishTime = time()
@@ -455,12 +508,10 @@ function Pricing:AdvanceBrowseScan()
                 elseif freshSampleSize and freshSampleSize > 0 then
                     activeDB.lastQuickScanSampleSize = freshSampleSize
                 end
-            else
+            elseif Pricing.ShouldEvictAfterFullScan(wasCleanFull, finishScanStart, browseUniqueItems, activeDB.lastFullScanSampleSize, state.isNeutralAH) then
                 activeDB.lastFullScan = finishTime
-                if scanStartTime > 0 then
-                    self:EvictUnseenMinBuyouts(activeDB, scanStartTime)
-                    self.dataVersion = self.dataVersion + 1
-                end
+                self:EvictUnseenMinBuyouts(activeDB, finishScanStart)
+                self.dataVersion = self.dataVersion + 1
                 if browsePagesScanned > 0 then
                     activeDB.lastFullScanPages = browsePagesScanned
                     activeDB.lastFullScanDuration = savedDur
@@ -606,21 +657,25 @@ end
 --------------------------------------------------------------------------------
 -- PASSIVE & STAGE-2 SINGLE-ITEM SEARCH CAPTURE (100% BUYOUT-ONLY — BIDS IGNORED)
 --------------------------------------------------------------------------------
-function Pricing:OnCommodityResults(_, itemID)
-    if not itemID or not (C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults) then
+function Pricing:OnCommodityResults(_, itemID, ahAPI)
+    local api = ahAPI or C_AuctionHouse
+    if not itemID or not (api and api.GetNumCommoditySearchResults) then
         return
     end
     local now = time()
-    local count = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
+    local count = api.GetNumCommoditySearchResults(itemID) or 0
+    local hasFull = (not api.HasFullCommoditySearchResults) or (api.HasFullCommoditySearchResults(itemID) == true)
     if count == 0 then
-        self:ClearItemMinBuyout(itemID, nil)
+        if hasFull then
+            self:ClearItemMinBuyout(itemID, nil)
+        end
         return
     end
     local prices = WGH.Utils.Wipe(searchPricesScratch)
     local totalQty = 0
     local limit = math.min(count, 50)
     for i = 1, limit do
-        local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+        local info = api.GetCommoditySearchResultInfo(itemID, i)
         if info and info.unitPrice and info.unitPrice > 0 then
             prices[#prices + 1] = info.unitPrice
             totalQty = totalQty + (info.quantity or 1)
@@ -628,27 +683,31 @@ function Pricing:OnCommodityResults(_, itemID)
     end
     if #prices > 0 then
         self:RecordItemSnapshot(itemID, prices, totalQty, now, nil, false, "VERIFIED")
-    else
+    elseif hasFull then
         self:ClearItemMinBuyout(itemID, nil)
     end
 end
 
-function Pricing:OnItemSearchResults(_, itemKey)
-    if not itemKey or not itemKey.itemID or not (C_AuctionHouse and C_AuctionHouse.GetNumItemSearchResults) then
+function Pricing:OnItemSearchResults(_, itemKey, ahAPI)
+    local api = ahAPI or C_AuctionHouse
+    if not itemKey or not itemKey.itemID or not (api and api.GetNumItemSearchResults) then
         return
     end
     local now = time()
     local suffixID = (itemKey.itemSuffix and itemKey.itemSuffix ~= 0) and math.abs(itemKey.itemSuffix) or nil
-    local count = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+    local count = api.GetNumItemSearchResults(itemKey) or 0
+    local hasFull = (not api.HasFullItemSearchResults) or (api.HasFullItemSearchResults(itemKey) == true)
     if count == 0 then
-        self:ClearItemMinBuyout(itemKey.itemID, suffixID)
+        if hasFull then
+            self:ClearItemMinBuyout(itemKey.itemID, suffixID)
+        end
         return
     end
     local prices = WGH.Utils.Wipe(searchPricesScratch)
     local totalQty = 0
     local limit = math.min(count, 50)
     for i = 1, limit do
-        local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+        local info = api.GetItemSearchResultInfo(itemKey, i)
         -- Strictly ignore bidAmount! Only real buyoutAmount > 0 counts.
         -- NOTE: In C_AuctionHouse.GetItemSearchResultInfo, buyoutAmount is ALREADY the single-item buyout price!
         if info and info.buyoutAmount and info.buyoutAmount > 0 then
@@ -659,7 +718,7 @@ function Pricing:OnItemSearchResults(_, itemKey)
     end
     if #prices > 0 then
         self:RecordItemSnapshot(itemKey.itemID, prices, totalQty, now, nil, false, "VERIFIED", suffixID, itemKey)
-    else
+    elseif hasFull or count >= 50 then
         self:ClearItemMinBuyout(itemKey.itemID, suffixID)
     end
 end
@@ -675,10 +734,7 @@ local function StartBrowseWatchdog(self, myToken)
         local nowExact = (GetTime and GetTime()) or time()
         local idleSec = nowExact - lastBrowsePageGetTime
         if idleSec >= 12 then
-            state.browseScanActive = false
-            isQuickScan = false
-            waitingForThrottleReady = false
-            pendingInitialBrowseQuery = nil
+            self:AbortBrowseScan()
             self:NotifyProgress(false)
             WGH:Print("|cffffcc00AH scan timed out waiting for server response — please click Scan again.|r")
             return
@@ -724,12 +780,14 @@ function Pricing:StartBrowseScan(quickMode)
         return false
     end
     state.isNeutralAH = WGH.Compat.IsAtNeutralAH()
+    self:EnsureBrowseQueryHook()
     state.scanToken = state.scanToken + 1
     local myToken = state.scanToken
     if scanStartTime == 0 then
         scanStartTime = time()
     end
     isQuickScan = (quickMode == true)
+    fullScanCleanQuery = not isQuickScan
     state.browseScanActive = true
     waitingForThrottleReady = false
     browsePagesScanned = 0
@@ -793,7 +851,7 @@ function Pricing:StartBrowseScan(quickMode)
     self:NotifyProgress(true, mode, "Scanning (0%)...")
 
     if WGH.Compat.IsAHThrottleReady() then
-        C_AuctionHouse.SendBrowseQuery(query)
+        SendInternalBrowseQuery(query)
     else
         waitingForThrottleReady = true
     end

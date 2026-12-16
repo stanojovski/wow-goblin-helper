@@ -725,6 +725,11 @@ function AH:RunAHSearchByItem(itemID, itemName)
         itemName = WGH.Compat.GetItemInfo(itemID)
     end
 
+    local pricing = WGH:GetModule("Pricing")
+    if pricing and pricing:IsScanBusy() and pricing.OnExternalBrowseQuery then
+        pricing:OnExternalBrowseQuery()
+    end
+
     scanDirtiedBlizzBrowse = false
     self:HideOverlay(false, nil, true)
 

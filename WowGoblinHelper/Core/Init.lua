@@ -5,7 +5,7 @@ ns.WGH = WGH
 _G.WowGoblinHelper = WGH
 
 WGH.name = ADDON_NAME
-WGH.version = "2.8.0"
+WGH.version = "2.8.1"
 WGH.modules = {}
 WGH.moduleOrder = {}
 WGH.slashHandlers = {}
