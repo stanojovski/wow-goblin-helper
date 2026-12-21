@@ -10,20 +10,7 @@ local bottomTabs = {}
 local hookedTabs = {}
 local displayModeHooked = false
 local pendingRefresh = false
-local scanDirtiedBlizzBrowse = false
 local shopPopBtn = nil
-
-local BLIZZ_CONTENT_KEYS = {
-    "BrowseResultsFrame",
-    "CategoriesList",
-    "SearchBar",
-    "ItemBuyFrame",
-    "CommoditiesBuyFrame",
-    "ItemSellFrame",
-    "CommoditiesSellFrame",
-    "AuctionsFrame",
-    "WoWTokenResults",
-}
 
 --------------------------------------------------------------------------------
 -- LIFECYCLE & SHARED STATE ACCESSORS
@@ -137,7 +124,10 @@ function AH:OnDisable()
     if self.ResetCancelTracking then
         self:ResetCancelTracking()
     end
-    self:HideOverlay(true)
+    if self.ResetDealsVisitState then
+        self:ResetDealsVisitState()
+    end
+    self:HideOverlay()
     for _, btn in pairs(bottomTabs) do
         btn:Hide()
     end
@@ -145,19 +135,21 @@ end
 
 function AH:OnAHShow()
     RegisterAHSessionEvents(self)
-    scanDirtiedBlizzBrowse = false
     if self.ResetGuardSession then
         self:ResetGuardSession(true)
     end
     if self.ResetCancelTracking then
         self:ResetCancelTracking()
     end
+    if self.ResetDealsVisitState then
+        self:ResetDealsVisitState()
+    end
     self:EnsureAttachedUI()
     self:UpdateShoppingBadge()
     for _, btn in pairs(bottomTabs) do
         btn:Show()
     end
-    self:HideOverlay(true)
+    self:HideOverlay()
     if self.WarmBagItemsForAH then
         self:WarmBagItemsForAH()
     end
@@ -165,14 +157,16 @@ end
 
 function AH:OnAHClosed()
     UnregisterAHSessionEvents(self)
-    scanDirtiedBlizzBrowse = false
     if self.ResetGuardSession then
         self:ResetGuardSession(true)
     end
     if self.ResetCancelTracking then
         self:ResetCancelTracking()
     end
-    self:HideOverlay(true)
+    if self.ResetDealsVisitState then
+        self:ResetDealsVisitState()
+    end
+    self:HideOverlay()
     for _, btn in pairs(bottomTabs) do
         btn:Hide()
     end
@@ -206,21 +200,8 @@ function AH:OnItemInfoReceived(_, _, success)
 end
 
 --------------------------------------------------------------------------------
--- BLIZZARD TAB INTEGRATION & SHELL CONTAINER
+-- BLIZZARD TAB INTEGRATION & PURE ZERO-TAINT OVERLAY SHELL
 --------------------------------------------------------------------------------
-local function SetBlizzTabSelected(tabBtn, selected)
-    if not tabBtn then
-        return
-    end
-    if tabBtn.SetTabSelected then
-        pcall(tabBtn.SetTabSelected, tabBtn, selected)
-    elseif selected and PanelTemplates_SelectTab then
-        pcall(PanelTemplates_SelectTab, tabBtn)
-    elseif (not selected) and PanelTemplates_DeselectTab then
-        pcall(PanelTemplates_DeselectTab, tabBtn)
-    end
-end
-
 local BACKDROP_AH_TAB = {
     bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
     edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -303,97 +284,33 @@ function AH:GetBlizzTabs()
     return list
 end
 
-function AH:HideBlizzContent()
-    if not AuctionHouseFrame then
+local function SyncOverlayFrameLevel()
+    if not contentFrame or not AuctionHouseFrame or not AuctionHouseFrame.GetFrameLevel then
         return
     end
-    for _, key in ipairs(BLIZZ_CONTENT_KEYS) do
-        local f = AuctionHouseFrame[key]
-        if f and f.Hide then
-            f:Hide()
+    local baseLevel = AuctionHouseFrame:GetFrameLevel() or 1
+    local targetLevel = baseLevel + 120
+    local portrait = AuctionHouseFrame.PortraitContainer
+    if portrait and portrait.GetFrameLevel then
+        local pLevel = portrait:GetFrameLevel()
+        if type(pLevel) == "number" and pLevel > (baseLevel + 75) and targetLevel >= (pLevel - 20) then
+            targetLevel = pLevel - 25
         end
     end
-    for _, blizzTab in ipairs(self:GetBlizzTabs()) do
-        SetBlizzTabSelected(blizzTab, false)
+    local closeBtn = AuctionHouseFrame.CloseButton
+    if closeBtn and closeBtn.GetFrameLevel then
+        local cLevel = closeBtn:GetFrameLevel()
+        if type(cLevel) == "number" and cLevel > (baseLevel + 75) and targetLevel >= (cLevel - 20) then
+            targetLevel = cLevel - 25
+        end
     end
+    contentFrame:SetFrameLevel(math.max(baseLevel + 50, targetLevel))
 end
 
-local function RefreshBlizzBrowseScroll(brf)
-    if not brf or not brf.ItemList then
-        return
-    end
-    if brf.ItemList.RefreshScrollFrame then
-        pcall(brf.ItemList.RefreshScrollFrame, brf.ItemList)
-    elseif brf.ItemList.DirtyScrollFrame then
-        pcall(brf.ItemList.DirtyScrollFrame, brf.ItemList)
-    end
-end
-
-function AH:EnsureBlizzTabVisible(clickedTab, skipScanReset)
-    if not AuctionHouseFrame then
-        return
-    end
-    local buyTab = AuctionHouseFrame.BuyTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[1]) or AuctionHouseFrameTab1
-    local sellTab = AuctionHouseFrame.SellTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[2]) or AuctionHouseFrameTab2
-    local auctionsTab = AuctionHouseFrame.AuctionsTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[3]) or AuctionHouseFrameTab3
-
-    local target = clickedTab or buyTab
-    for _, t in ipairs(self:GetBlizzTabs()) do
-        SetBlizzTabSelected(t, t == target)
-    end
-
-    if target == buyTab then
-        if scanDirtiedBlizzBrowse and not skipScanReset then
-            scanDirtiedBlizzBrowse = false
-            local brf = AuctionHouseFrame.BrowseResultsFrame
-            if brf and brf.Reset then
-                pcall(brf.Reset, brf)
-            end
-        end
-        local inItemBuy = (AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:IsShown())
-            or (AuctionHouseFrame.CommoditiesBuyFrame and AuctionHouseFrame.CommoditiesBuyFrame:IsShown())
-        if not inItemBuy then
-            if AuctionHouseFrame.CategoriesList then AuctionHouseFrame.CategoriesList:Show() end
-            if AuctionHouseFrame.SearchBar then AuctionHouseFrame.SearchBar:Show() end
-            local brf = AuctionHouseFrame.BrowseResultsFrame
-            if brf then
-                brf:Show()
-                RefreshBlizzBrowseScroll(brf)
-                WGH.Compat.After(0.15, function()
-                    if brf:IsShown() then
-                        RefreshBlizzBrowseScroll(brf)
-                    end
-                end)
-            end
-        end
-    elseif target == sellTab then
-        if self.WarmBagItemsForAH then
-            self:WarmBagItemsForAH()
-        end
-        local csf = AuctionHouseFrame.CommoditiesSellFrame
-        local isf = AuctionHouseFrame.ItemSellFrame
-        local dm = AuctionHouseFrame.displayMode
-        local modes = AuctionHouseFrameDisplayMode
-        local wantComm = (modes and dm == modes.CommoditiesSell) or (csf and csf.GetItem and csf:GetItem() ~= nil)
-        if wantComm and csf then
-            if isf and isf.Hide then isf:Hide() end
-            csf:Show()
-            if AuctionHouseFrame.CommoditiesSellList and AuctionHouseFrame.CommoditiesSellList.Show then
-                AuctionHouseFrame.CommoditiesSellList:Show()
-            end
-        elseif isf and not (csf and csf:IsShown()) then
-            isf:Show()
-            if AuctionHouseFrame.ItemSellList and AuctionHouseFrame.ItemSellList.Show then
-                AuctionHouseFrame.ItemSellList:Show()
-            end
-        end
-        if self.SyncAllSellFrameEvents then
-            self:SyncAllSellFrameEvents()
-        end
-    elseif target == auctionsTab then
-        if AuctionHouseFrame.AuctionsFrame then
-            AuctionHouseFrame.AuctionsFrame:Show()
-        end
+local function ClearNativeSearchFocus()
+    local sb = AuctionHouseFrame and AuctionHouseFrame.SearchBar and AuctionHouseFrame.SearchBar.SearchBox or nil
+    if sb and sb.HasFocus and sb:HasFocus() and sb.ClearFocus then
+        sb:ClearFocus()
     end
 end
 
@@ -432,8 +349,8 @@ function AH:EnsureAttachedUI()
     for _, blizzTab in ipairs(self:GetBlizzTabs()) do
         if blizzTab and blizzTab.HookScript and not hookedTabs[blizzTab] then
             hookedTabs[blizzTab] = true
-            blizzTab:HookScript("OnClick", function(clicked)
-                self:HideOverlay(true, clicked)
+            blizzTab:HookScript("OnClick", function()
+                self:HideOverlay()
             end)
         end
     end
@@ -448,114 +365,21 @@ function AH:EnsureAttachedUI()
     end
 end
 
--- Restores the corresponding native Blizzard AH pane when Blizzard switches display modes while a WGH tab is open
-function AH:OnNativeDisplayModeChanged(displayMode)
-    if activeTab == nil and not self:IsContentShown() then
-        return
+-- Dismisses ONLY our own WGH overlay when Blizzard switches display modes (never touches Blizzard child frames or tabs!)
+function AH:OnNativeDisplayModeChanged()
+    if activeTab ~= nil or self:IsContentShown() then
+        self:HideOverlay()
     end
-    if not AuctionHouseFrame then
-        self:HideOverlay(false, nil, true)
-        return
-    end
-    local buyTab = AuctionHouseFrame.BuyTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[1]) or AuctionHouseFrameTab1
-    local sellTab = AuctionHouseFrame.SellTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[2]) or AuctionHouseFrameTab2
-    local auctionsTab = AuctionHouseFrame.AuctionsTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[3]) or AuctionHouseFrameTab3
-    local modes = AuctionHouseFrameDisplayMode
-
-    if modes and displayMode ~= nil then
-        if displayMode == modes.Buy then
-            self:HideOverlay(true, buyTab, true)
-            return
-        elseif displayMode == modes.CommoditiesSell then
-            self:HideOverlay(false, nil, true)
-            if sellTab then
-                for _, t in ipairs(self:GetBlizzTabs()) do
-                    SetBlizzTabSelected(t, t == sellTab)
-                end
-            end
-            if AuctionHouseFrame.ItemSellFrame and AuctionHouseFrame.ItemSellFrame.Hide then
-                AuctionHouseFrame.ItemSellFrame:Hide()
-            end
-            if AuctionHouseFrame.CommoditiesSellFrame and AuctionHouseFrame.CommoditiesSellFrame.Show then
-                AuctionHouseFrame.CommoditiesSellFrame:Show()
-            end
-            if AuctionHouseFrame.CommoditiesSellList and AuctionHouseFrame.CommoditiesSellList.Show then
-                AuctionHouseFrame.CommoditiesSellList:Show()
-            end
-            return
-        elseif displayMode == modes.ItemSell then
-            self:HideOverlay(false, nil, true)
-            if sellTab then
-                for _, t in ipairs(self:GetBlizzTabs()) do
-                    SetBlizzTabSelected(t, t == sellTab)
-                end
-            end
-            if AuctionHouseFrame.CommoditiesSellFrame and AuctionHouseFrame.CommoditiesSellFrame.Hide then
-                AuctionHouseFrame.CommoditiesSellFrame:Hide()
-            end
-            if AuctionHouseFrame.ItemSellFrame and AuctionHouseFrame.ItemSellFrame.Show then
-                AuctionHouseFrame.ItemSellFrame:Show()
-            end
-            if AuctionHouseFrame.ItemSellList and AuctionHouseFrame.ItemSellList.Show then
-                AuctionHouseFrame.ItemSellList:Show()
-            end
-            return
-        elseif displayMode == modes.Auctions then
-            self:HideOverlay(true, auctionsTab, true)
-            return
-        elseif displayMode == modes.WoWToken then
-            self:HideOverlay(false, nil, true)
-            if buyTab then
-                for _, t in ipairs(self:GetBlizzTabs()) do
-                    SetBlizzTabSelected(t, t == buyTab)
-                end
-            end
-            if AuctionHouseFrame.WoWTokenResults and AuctionHouseFrame.WoWTokenResults.Show then
-                AuctionHouseFrame.WoWTokenResults:Show()
-            end
-            return
-        end
-    end
-
-    self:HideOverlay(false, nil, true)
 end
 
--- Called when Blizzard populates the Sell tab (e.g. right-clicking an item in bags while viewing Shopping / Deals or Canceling)
+-- Dismisses ONLY our own WGH overlay when Blizzard populates the Sell tab from a bag right-click
 function AH:OnNativePostItem()
     if activeTab ~= nil or self:IsContentShown() then
-        self:HideOverlay(false, nil, true)
-    end
-    if not AuctionHouseFrame or (AuctionHouseFrame.IsShown and not AuctionHouseFrame:IsShown()) then
-        return
-    end
-    local sellTab = AuctionHouseFrame.SellTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[2]) or AuctionHouseFrameTab2
-    if sellTab then
-        for _, t in ipairs(self:GetBlizzTabs()) do
-            SetBlizzTabSelected(t, t == sellTab)
-        end
-    end
-    local csf = AuctionHouseFrame.CommoditiesSellFrame
-    local isf = AuctionHouseFrame.ItemSellFrame
-    local csfShown = csf and csf.IsShown and csf:IsShown()
-    local isfShown = isf and isf.IsShown and isf:IsShown()
-    if not csfShown and not isfShown then
-        if csf and csf.GetItem and csf:GetItem() ~= nil then
-            csf:Show()
-            if AuctionHouseFrame.CommoditiesSellList and AuctionHouseFrame.CommoditiesSellList.Show then
-                AuctionHouseFrame.CommoditiesSellList:Show()
-            end
-        elseif isf and isf.GetItem and isf:GetItem() ~= nil then
-            isf:Show()
-            if AuctionHouseFrame.ItemSellList and AuctionHouseFrame.ItemSellList.Show then
-                AuctionHouseFrame.ItemSellList:Show()
-            end
-        elseif isf and isf.Show then
-            isf:Show()
-        end
+        self:HideOverlay()
     end
 end
 
-function AH:HideOverlay(restoreBlizz, clickedTab, skipScanReset)
+function AH:HideOverlay()
     if self.StopLiveQueue then
         self:StopLiveQueue()
     end
@@ -566,9 +390,6 @@ function AH:HideOverlay(restoreBlizz, clickedTab, skipScanReset)
     for _, btn in pairs(bottomTabs) do
         btn:SetActive(false)
     end
-    if restoreBlizz then
-        self:EnsureBlizzTabVisible(clickedTab, skipScanReset)
-    end
 end
 
 function AH:SelectTab(tabKey)
@@ -578,13 +399,12 @@ function AH:SelectTab(tabKey)
     if not contentFrame then
         return
     end
-    if not activeTab then
-        self:HideBlizzContent()
-    end
+    ClearNativeSearchFocus()
     if self.StopLiveQueue then
         self:StopLiveQueue()
     end
     activeTab = tabKey
+    SyncOverlayFrameLevel()
     contentFrame:Show()
     self:UpdateShoppingBadge()
 
@@ -625,8 +445,12 @@ function AH:BuildContentFrame()
     contentFrame = CreateFrame("Frame", "WowGoblinHelperAHContent", AuctionHouseFrame)
     contentFrame:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 6, -24)
     contentFrame:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 30)
-    contentFrame:SetFrameLevel(AuctionHouseFrame:GetFrameLevel() + 50)
+    SyncOverlayFrameLevel()
     contentFrame:EnableMouse(true)
+    if contentFrame.EnableMouseWheel then
+        contentFrame:EnableMouseWheel(true)
+        contentFrame:SetScript("OnMouseWheel", function() end)
+    end
 
     local bg = contentFrame:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
@@ -673,9 +497,6 @@ function AH:BuildContentFrame()
     if pricing and pricing.SetProgressCallback then
         pricing:SetProgressCallback(function(isScanning, mode, text)
             if isScanning then
-                if self:IsContentShown() then
-                    scanDirtiedBlizzBrowse = true
-                end
                 if self.IsLiveQueueActive and self:IsLiveQueueActive() then
                     self:StopLiveQueue()
                 end
@@ -730,25 +551,10 @@ function AH:RunAHSearchByItem(itemID, itemName)
         pricing:OnExternalBrowseQuery()
     end
 
-    scanDirtiedBlizzBrowse = false
-    self:HideOverlay(false, nil, true)
+    self:HideOverlay()
 
-    -- Switch panes strictly via C widget Show/Hide + C_AuctionHouse.SendBrowseQuery (never call buyTab:Click() or
-    -- SearchBar:StartSearch(), which run AuctionHouseFrame:SetDisplayMode tainted and taint ContainerFrameCombinedBags!)
-    for _, key in ipairs(BLIZZ_CONTENT_KEYS) do
-        local f = AuctionHouseFrame[key]
-        if f and f.Hide then
-            f:Hide()
-        end
-    end
-    local buyTab = AuctionHouseFrame.BuyTab or (AuctionHouseFrame.Tabs and AuctionHouseFrame.Tabs[1]) or AuctionHouseFrameTab1
-    for _, t in ipairs(self:GetBlizzTabs()) do
-        SetBlizzTabSelected(t, t == buyTab)
-    end
-    if AuctionHouseFrame.CategoriesList then AuctionHouseFrame.CategoriesList:Show() end
-    if AuctionHouseFrame.SearchBar then AuctionHouseFrame.SearchBar:Show() end
-    if AuctionHouseFrame.BrowseResultsFrame then AuctionHouseFrame.BrowseResultsFrame:Show() end
-
+    -- Pure zero-taint AH search: hides only our own overlay, sets text via C++ EditBox:SetText, and queries via C_AuctionHouse.
+    -- Never calls buyTab:Click(), SetTabSelected(), SetDisplayMode(), or Show()/Hide() on Blizzard AH panes!
     if itemName and itemName ~= "" then
         if AuctionHouseFrame.SearchBar and AuctionHouseFrame.SearchBar.SearchBox then
             AuctionHouseFrame.SearchBar.SearchBox:SetText(itemName)
@@ -760,6 +566,10 @@ function AH:RunAHSearchByItem(itemID, itemName)
                 sorts = { { sortOrder = priceSort, reverseSort = false } },
                 filters = {},
             })
+        end
+        local brf = AuctionHouseFrame.BrowseResultsFrame
+        if brf and brf.IsShown and not brf:IsShown() then
+            WGH:Print("Search sent for |cffffd100" .. tostring(itemName) .. "|r — click the |cff44ff44Buy|r tab to view results.")
         end
     end
 end

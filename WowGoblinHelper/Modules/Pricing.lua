@@ -523,11 +523,6 @@ function Pricing:GetItemData(itemID)
     return (realmDB and itemID) and realmDB.prices[itemID] or nil
 end
 
-function Pricing:GetNeutralItemData(itemID)
-    local neutralDB = WGH.Database:GetNeutralDB()
-    return (neutralDB and itemID) and neutralDB.prices[itemID] or nil
-end
-
 function Pricing:GetNeutralMinBuyout(itemID, itemLinkOrSuffix)
     return ReadMinBuyoutFromDB(self, WGH.Database:GetNeutralDB(), itemID, itemLinkOrSuffix)
 end
@@ -574,11 +569,6 @@ function Pricing:GetVerifiedActiveMinBuyout(itemID, itemLinkOrSuffix)
         return nil, true
     end
     return entry.minBuyout, false
-end
-
-function Pricing:GetActiveMarketValue(itemID, days)
-    local db = state.isNeutralAH and WGH.Database:GetNeutralDB() or WGH.Database:GetRealmDB()
-    return ReadMarketValueFromDB(self, db, itemID, days)
 end
 
 function Pricing:GetBestPrice(itemID, itemLinkOrSuffix)

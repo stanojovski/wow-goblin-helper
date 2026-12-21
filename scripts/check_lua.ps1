@@ -208,7 +208,7 @@ foreach ($tf in $testFiles) {
     }
 }
 
-$deadSymbols = @('ReplicateItems','GetLiveQueueProgress','GetScanDiagnostics','HasModernAH','GetMaxPossibleValue','listingKey','lastReplicateScan','lastFullScanCount','SetModuleEnabled','GetSelectedIndex','charNames','CalculatePostPlan','CycleItemStackSize','CycleItemDuration','IsVendorFlipCollectible','BuildBagItemKey','blockBelowFloor','hideVendorSupplies','BuildSellingView','RefreshSelling','GetCurrentDealBudgetCopper','dealAffordableOnly','BuildOpenVendorFlips','OnFlipRowClicked','GetSoundKitForQuality','QueueRaritySound')
+$deadSymbols = @('ReplicateItems','GetLiveQueueProgress','GetScanDiagnostics','HasModernAH','GetMaxPossibleValue','listingKey','lastReplicateScan','lastFullScanCount','SetModuleEnabled','GetSelectedIndex','charNames','CalculatePostPlan','CycleItemStackSize','CycleItemDuration','IsVendorFlipCollectible','BuildBagItemKey','blockBelowFloor','hideVendorSupplies','BuildSellingView','RefreshSelling','GetCurrentDealBudgetCopper','dealAffordableOnly','BuildOpenVendorFlips','OnFlipRowClicked','GetSoundKitForQuality','QueueRaritySound','SetBlizzTabSelected','HideBlizzContent','EnsureBlizzTabVisible','RefreshBlizzBrowseScroll','InvalidateIndex','GetNeutralItemData','GetActiveMarketValue')
 foreach ($dead in $deadSymbols) {
     foreach ($f in $files) {
         if ((Split-Path $f -Leaf) -ne 'Database.lua') {
@@ -243,9 +243,9 @@ function Check-NamespaceCalls($defFiles, $nsName, $allowExtra) {
     }
 }
 
-Check-NamespaceCalls @((Join-Path $addonDir 'Core\Compat.lua'), (Join-Path $addonDir 'Core\CompatTrade.lua')) 'Compat' @()
+Check-NamespaceCalls @((Join-Path $addonDir 'Core\Compat.lua'), (Join-Path $addonDir 'Core\CompatTrade.lua'), (Join-Path $addonDir 'Core\CompatPerks.lua')) 'Compat' @()
 Check-NamespaceCalls @((Join-Path $addonDir 'Core\Utils.lua'))    'Utils'    @()
-Check-NamespaceCalls @((Join-Path $addonDir 'UI\Widgets.lua'))    'Widgets'  @()
+Check-NamespaceCalls @((Join-Path $addonDir 'UI\Widgets.lua'), (Join-Path $addonDir 'UI\WidgetsScrollList.lua'))    'Widgets'  @()
 Check-NamespaceCalls @((Join-Path $addonDir 'Core\Database.lua')) 'Database' @('defaults')
 Check-NamespaceCalls @((Join-Path $addonDir 'Core\Events.lua'))   'Events'   @()
 Check-NamespaceCalls @((Join-Path $addonDir 'Data\DisenchantTable.lua')) 'DisenchantTable' @()
@@ -274,11 +274,11 @@ function Check-ModuleMethods($defFiles, $modVarAliases, $callVarRegex, $allowMem
     }
 }
 
-Check-ModuleMethods @((Join-Path $addonDir 'Modules\Pricing.lua'), (Join-Path $addonDir 'Modules\PricingScan.lua')) @('Pricing') 'Pricing|pricing' @('_state','dataVersion')
-Check-ModuleMethods @((Join-Path $addonDir 'Modules\Ledger.lua'), (Join-Path $addonDir 'Modules\LedgerMail.lua'), (Join-Path $addonDir 'Modules\LedgerQueries.lua')) @('Ledger') 'Ledger|ledger' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\Pricing.lua'), (Join-Path $addonDir 'Modules\PricingProgress.lua'), (Join-Path $addonDir 'Modules\PricingScan.lua')) @('Pricing') 'Pricing|pricing' @('_state','dataVersion')
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\Ledger.lua'), (Join-Path $addonDir 'Modules\LedgerNetWorth.lua'), (Join-Path $addonDir 'Modules\LedgerMail.lua'), (Join-Path $addonDir 'Modules\LedgerQueries.lua')) @('Ledger') 'Ledger|ledger' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\AuctionHouse.lua'), (Join-Path $addonDir 'UI\AHNativeGuard.lua'), (Join-Path $addonDir 'UI\AHLiveQueue.lua'), (Join-Path $addonDir 'UI\AHDeals.lua'), (Join-Path $addonDir 'UI\AHCanceling.lua')) @('AH') 'AH|AHMod|ah' @('views')
-Check-ModuleMethods @((Join-Path $addonDir 'UI\Dashboard.lua'), (Join-Path $addonDir 'UI\DashboardGraph.lua')) @('Dashboard') 'Dashboard|Dash|dash' @()
-Check-ModuleMethods @((Join-Path $addonDir 'Modules\Crafting.lua')) @('Crafting') 'Crafting|crafting' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\Dashboard.lua'), (Join-Path $addonDir 'UI\DashboardGraphMath.lua'), (Join-Path $addonDir 'UI\DashboardGraph.lua')) @('Dashboard') 'Dashboard|Dash|dash' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\Crafting.lua'), (Join-Path $addonDir 'Modules\CraftingFastSolver.lua')) @('Crafting') 'Crafting|crafting' @('costVersion','MAX_SUBCRAFT_DEPTH')
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Arbitrage.lua')) @('Arbitrage') 'Arbitrage|Arb|arb' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\SkillUpPlanner.lua')) @('SkillUpPlanner') 'SkillUpPlanner|Planner|planner' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Inventory.lua')) @('Inventory') 'Inventory|Inv|inv' @()
@@ -286,7 +286,7 @@ Check-ModuleMethods @((Join-Path $addonDir 'Modules\Tooltips.lua')) @('Tooltips'
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Farming.lua')) @('Farming') 'Farming|farming' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\VersionCheck.lua')) @('VersionCheck') 'VersionCheck|VC|vc' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\MarketCatalog.lua')) @('MarketCatalog') 'MarketCatalog|MC|mc|catMod' @()
-Check-ModuleMethods @((Join-Path $addonDir 'UI\MarketCatalogView.lua')) @('MarketCatalogView') 'MarketCatalogView|catView' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\MarketCatalogView.lua'), (Join-Path $addonDir 'UI\MarketCatalogDetail.lua')) @('MarketCatalogView') 'MarketCatalogView|catView' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\FarmingOverlay.lua')) @('FarmingOverlay') 'FarmingOverlay|FarmUI|farmUI' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\MinimapButton.lua')) @('MinimapButton') 'MinimapButton|MiniBtn|mb' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\Merchant.lua')) @('Merchant') 'Merchant|Merch|merch' @()

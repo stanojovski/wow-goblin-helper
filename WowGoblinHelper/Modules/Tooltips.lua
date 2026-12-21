@@ -170,6 +170,9 @@ local function GetHoveredStackCount(tooltip, itemID, maxStack, itemGUID)
         end
     end
 
+    if InCombatLockdown and InCombatLockdown() then
+        return 1
+    end
     if not tooltip or not tooltip.GetOwner then
         return 1
     end
@@ -514,9 +517,22 @@ local function PopulateTooltipLines(self, itemID, itemLink, stackCount, shiftHel
     -- Crafting, cross-alt inventory, and personal sale rate lines
     local crafting = WGH:GetModule("Crafting")
     if crafting and crafting.GetCraftCostForItem then
-        local craftCost = crafting:GetCraftCostForItem(itemID)
-        if craftCost and craftCost > 0 then
-            addLine("|cffffa94dCraft Cost|r", WGH.Utils.FormatMoney(craftCost * mult))
+        local craftCost, craftHasBoP, bopTypes, bopCount, bopName = crafting:GetCraftCostForItem(itemID)
+        if craftCost ~= nil and (craftCost > 0 or craftHasBoP) then
+            local costText
+            if craftHasBoP then
+                local bopTag = (bopTypes == 1 and bopName)
+                    and string.format(" (+%dx %s BoP)", (bopCount or 1) * mult, bopName)
+                    or " (+BoP)"
+                if craftCost > 0 then
+                    costText = WGH.Utils.FormatMoney(craftCost * mult) .. "|cffffaa44" .. bopTag .. "|r"
+                else
+                    costText = "|cffffaa44BoP Only" .. bopTag .. "|r"
+                end
+            else
+                costText = WGH.Utils.FormatMoney(craftCost * mult)
+            end
+            addLine("|cffffa94dCraft Cost|r", costText)
         end
     end
 

@@ -12,6 +12,8 @@ local typeDropdown = nil
 local categoryDropdown = nil
 local dealHintText = nil
 local dealMonotonicRem = nil
+local manualPromptFrame = nil
+local dealsLoadedThisVisit = false
 
 local DEAL_FILTER_OPTIONS = {
     { value = "ALL",           label = "All Deals" },
@@ -59,6 +61,42 @@ end
 
 function AH:GetCurrentDealCategoryFilter()
     return GetSavedCategoryFilter()
+end
+
+local function IsManualDealsMode()
+    local s = WGH.Database and WGH.Database:GetSettings()
+    return (s and s.deals and s.deals.manualLoad == true) or false
+end
+
+function AH:IsDealsAwaitingManualTrigger()
+    return IsManualDealsMode() and not dealsLoadedThisVisit
+end
+
+function AH:ResetDealsVisitState()
+    dealsLoadedThisVisit = false
+    dealMonotonicRem = nil
+    if manualPromptFrame and not IsManualDealsMode() then
+        manualPromptFrame:Hide()
+    end
+end
+
+function AH:TriggerManualDealsLoad()
+    dealsLoadedThisVisit = true
+    dealMonotonicRem = nil
+    if manualPromptFrame then
+        manualPromptFrame:Hide()
+    end
+    self:RefreshDeals(true, false)
+end
+
+function AH:OnDealsManualModeChanged()
+    dealsLoadedThisVisit = not IsManualDealsMode()
+    dealMonotonicRem = nil
+    if self:IsContentShown() and self:GetActiveTab() == "DEALS" then
+        self:RefreshDeals(false, false)
+    elseif manualPromptFrame and not self:IsDealsAwaitingManualTrigger() then
+        manualPromptFrame:Hide()
+    end
 end
 
 local function ApplyDealsUIFilters(rawDeals)
@@ -255,13 +293,32 @@ function AH:BuildDealsView()
     end)
     dealList:SetPoint("TOPLEFT", 0, -28)
 
+    manualPromptFrame = CreateFrame("Frame", nil, view)
+    manualPromptFrame:SetPoint("TOPLEFT", 0, -52)
+    manualPromptFrame:SetPoint("BOTTOMRIGHT", 0, 32)
+    manualPromptFrame:SetFrameLevel(dealList:GetFrameLevel() + 15)
+    manualPromptFrame:EnableMouse(true)
+
+    local manualTitle = manualPromptFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    manualTitle:SetPoint("CENTER", 0, 24)
+    manualTitle:SetText("|cffffd100Manual Shopping / Deals Mode|r")
+
+    local manualSub = manualPromptFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    manualSub:SetPoint("CENTER", 0, 4)
+    manualSub:SetText("|cffbbbbbbSelect your deal & category filters above, then click below to scan and filter deals.|r")
+
+    local manualBtn = WGH.Widgets.CreateButton(manualPromptFrame, "Scan & Filter Deals", 176, 28, function()
+        self:TriggerManualDealsLoad()
+    end)
+    manualBtn:SetPoint("CENTER", 0, -24)
+    manualPromptFrame:Hide()
+
     dealHintText = view:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     dealHintText:SetPoint("BOTTOMLEFT", 4, 6)
     dealHintText:SetText("|cffaaaaaaClick any deal row to inspect on the AH (Shift-Click to link). Click column headers to sort.|r")
 
     local refreshDealsBtn = WGH.Widgets.CreateButton(view, "Refresh Deals", 115, 24, function()
-        dealMonotonicRem = nil
-        self:RefreshDeals(true, false)
+        self:TriggerManualDealsLoad()
     end)
     refreshDealsBtn:SetPoint("BOTTOMRIGHT", 0, 2)
 end
@@ -309,6 +366,23 @@ function AH:RefreshDeals(forceRefresh, preserveScroll)
     end
     if categoryDropdown and categoryDropdown.RefreshText then
         categoryDropdown:RefreshText()
+    end
+
+    if self:IsDealsAwaitingManualTrigger() then
+        if self.IsLiveQueueActiveFor and self:IsLiveQueueActiveFor("DEALS") and self.StopLiveQueue then
+            self:StopLiveQueue()
+        end
+        dealList:SetData({}, false)
+        if manualPromptFrame then
+            manualPromptFrame:Show()
+        end
+        if dealHintText then
+            dealHintText:SetText("|cffaaaaaaManual Deals mode active — click 'Scan & Filter Deals' to load deals for this AH visit.|r")
+        end
+        return
+    end
+    if manualPromptFrame then
+        manualPromptFrame:Hide()
     end
 
     local rawDeals = arb:ScanRecordedDeals(dealFilter, forceRefresh)

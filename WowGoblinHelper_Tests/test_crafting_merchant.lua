@@ -360,4 +360,191 @@ ns.RegisterSuite("Crafting, Inventory & Merchant", function(ctx)
     assertEq(snipes[2] and snipes[2].stockAvail, 1, "Limited-stock snipe preserves exact remaining stock count")
     assertEq(snipes[3] and snipes[3].itemID, 16221, "Unlisted limited-stock non-BoP recipe surfaces as monopoly alert")
     assertEq(snipes[3] and snipes[3].snipeKind, "MONOPOLY_RECIPE", "0-on-AH limited recipe tagged as MONOPOLY_RECIPE")
+
+    -- BoP-Reagent Craft Cost (Breastplate of Salvation w/ 20x Demonic Rune BoP vs Missing Tradeable Mat)
+    local salvationRecipe = {
+        recipeID = 88001,
+        name = "Breastplate of Salvation",
+        outputItemID = 88100,
+        outputCount = 1,
+        reagents = {
+            { itemID = 88010, name = "Legionite Bar",      count = 12 }, -- 20g each = 240g
+            { itemID = 12662, name = "Demonic Rune",       count = 20 }, -- BoP (bindType = 1)
+            { itemID = 12359, name = "Thorium Bar",        count = 80 }, -- 50s each = 40g
+            { itemID = 12361, name = "Blue Sapphire",      count = 10 }, -- 8g each  = 80g
+            { itemID = 12800, name = "Azerothian Diamond", count = 4 },  -- 5g each  = 20g
+        },
+    }
+    local function mockSalvationPrices(id)
+        if id == 88100 then return 7000000 end -- 700g AH Buyout -> 665g AH Net
+        if id == 88010 then return 200000 end  -- 20g
+        if id == 12359 then return 5000 end    -- 50s
+        if id == 12361 then return 80000 end   -- 8g
+        if id == 12800 then return 50000 end   -- 5g
+        return nil
+    end
+    local function mockSalvationBind(id)
+        if id == 12662 then return 1 end -- Demonic Rune is Bind on Pickup
+        return 0
+    end
+
+    local evSalvation = Crafting:EvaluateRecipe(salvationRecipe, mockSalvationPrices, {}, mockSalvationBind)
+    assertEq(evSalvation and evSalvation.missingPriceCount, 0, "BoP Demonic Rune is not counted as a missing tradeable AH price")
+    assertEq(evSalvation and evSalvation.hasBoPReagents, true, "Recipe flags hasBoPReagents=true when BoP reagent is excluded")
+    assertEq(evSalvation and evSalvation.craftCost, 3800000, "Buyable non-BoP reagents sum to exact 380g Craft Cost")
+    assertEq(evSalvation and evSalvation.netProfit, 2850000, "Profit computes +285g (665g AH Net - 380g buyable mats)")
+    assertEq(evSalvation and U.Round(evSalvation.marginPct * 100), 75, "Margin computes +75% over buyable mat spend")
+    assertEq(evSalvation and #evSalvation.excludedBoP, 1, "excludedBoP lists the 1 excluded BoP reagent type")
+    assertEq(evSalvation and evSalvation.excludedBoP[1].count, 20, "excludedBoP records 20x Demonic Rune")
+
+    -- Missing tradeable reagent (Legionite Bar unpriced) STILL blocks Craft Cost (N/A) so we never guess partial costs
+    local evMissingTradeable = Crafting:EvaluateRecipe(salvationRecipe, function(id)
+        if id == 88010 then return nil end
+        return mockSalvationPrices(id)
+    end, {}, mockSalvationBind)
+    assertEq(evMissingTradeable and evMissingTradeable.missingPriceCount, 1, "Unpriced tradeable Legionite Bar increments missingPriceCount")
+    assertEq(evMissingTradeable and evMissingTradeable.craftCost, nil, "Missing tradeable mat keeps Craft Cost nil (N/A)")
+    assertEq(evMissingTradeable and evMissingTradeable.netProfit, nil, "Missing tradeable mat keeps Profit nil (N/A)")
+
+    -- 100% BoP-only recipe (0 gold mats) avoids divide-by-zero on marginPct
+    local bopOnlyRecipe = {
+        recipeID = 88002, name = "Pure Demonic Sigil", outputItemID = 88101, outputCount = 1,
+        reagents = { { itemID = 12662, name = "Demonic Rune", count = 5 } },
+    }
+    local evBoPOnly = Crafting:EvaluateRecipe(bopOnlyRecipe, function(id)
+        if id == 88101 then return 1000000 end
+        return nil
+    end, {}, mockSalvationBind)
+    assertEq(evBoPOnly and evBoPOnly.craftCost, 0, "100% BoP recipe sets buyable craftCost to 0")
+    assertEq(evBoPOnly and evBoPOnly.netProfit, 950000, "100% BoP recipe computes full 95g AH Net profit")
+    assertEq(evBoPOnly and evBoPOnly.marginPct, nil, "100% BoP recipe leaves marginPct nil (no divide-by-zero)")
+
+    -- Shopping list tags missing Demonic Runes as source='BOP' without inflating gold grandTotal
+    local bopShop, bopShopGold = CQ:BuildShoppingList(
+        { { recipeID = 88001, name = "Breastplate of Salvation", qty = 1, reagents = salvationRecipe.reagents } },
+        function(id) return (id == 12662 and 6) or 0 end,
+        mockSalvationPrices,
+        {},
+        mockSalvationBind
+    )
+    assertEq(bopShopGold, 3800000, "Shopping list grandTotal sums strictly the 380g of buyable reagents")
+    local foundRuneRow = nil
+    for _, row in ipairs(bopShop) do
+        if row.itemID == 12662 then foundRuneRow = row end
+    end
+    assertEq(foundRuneRow and foundRuneRow.source, "BOP", "Shopping list tags missing Demonic Runes with source='BOP'")
+    assertEq(foundRuneRow and foundRuneRow.missing, 14, "Shopping list deducts 6 owned Demonic Runes -> 14 left to farm")
+    assertEq(foundRuneRow and foundRuneRow.totalCost, nil, "BoP shopping row leaves gold totalCost nil")
+
+    -- Zero-allocation ComputeFastUnitCraftCost (prevents /wgh items ITEM_DATA_LOAD_RESULT rebuild storm)
+    local persistedSalvation = {
+        recipeID = 88001,
+        name = "Breastplate of Salvation",
+        outputItemID = 88100,
+        outputCount = 1,
+        reagents = {
+            { itemID = 88010, name = "Legionite Bar",      count = 12 },
+            { itemID = 12662, name = "Demonic Rune",       count = 20, isBoP = true },
+            { itemID = 12359, name = "Thorium Bar",        count = 80 },
+            { itemID = 12361, name = "Blue Sapphire",      count = 10 },
+            { itemID = 12800, name = "Azerothian Diamond", count = 4 },
+        },
+    }
+    local fastCost, fastBoP, fastTypes, fastCnt, fastName, fastUncached =
+        Crafting:ComputeFastUnitCraftCost(persistedSalvation, mockSalvationPrices, {})
+    assertEq(fastCost, 3800000, "ComputeFastUnitCraftCost resolves 380g instantly without GetItemInfoCached on priced mats")
+    assertEq(fastBoP, true, "ComputeFastUnitCraftCost flags BoP from persisted reg.isBoP")
+    assertEq(fastTypes, 1, "ComputeFastUnitCraftCost reports 1 BoP reagent type")
+    assertEq(fastCnt, 20, "ComputeFastUnitCraftCost reports 20x BoP reagent count")
+    assertEq(fastName, "Demonic Rune", "ComputeFastUnitCraftCost preserves Demonic Rune name")
+    assertEq(fastUncached, false, "ComputeFastUnitCraftCost needs 0 server metadata loads when reg.isBoP is known")
+
+    -- Sub-Craft Ownership Gate: blocks unowned-profession sub-crafts (e.g. Enchanted Leather when player lacks Enchanting)
+    -- while keeping top-level /wgh items craft cost calculation intact across all scanned professions!
+    do
+        local Compat = targetWGH.Compat
+        assertEq(Compat.NormalizeProfessionKey("Smelting"), "mining", "NormalizeProfessionKey unifies Smelting under Mining")
+        assertEq(Compat.NormalizeProfessionKey("  Enchanting "), "enchanting", "NormalizeProfessionKey trims and lowercases")
+
+        local origHasProf = Compat.PlayerHasProfession
+        Compat.PlayerHasProfession = function(pName)
+            local k = Compat.NormalizeProfessionKey(pName)
+            return (k == "leatherworking" or k == "mining")
+        end
+
+        local okSub, subErr = pcall(function()
+            local subRecipeMap = {
+                [12810] = {
+                    recipeID = 17181, name = "Enchanted Leather", profession = "Enchanting", outputItemID = 12810, outputCount = 1,
+                    reagents = {
+                        { itemID = 8170,  name = "Rugged Leather",         count = 1 }, -- 20s
+                        { itemID = 16202, name = "Lesser Eternal Essence", count = 1 }, -- 30s (raw mats = 50s vs 60s AH)
+                    },
+                },
+                [12359] = {
+                    recipeID = 16642, name = "Smelt Thorium", profession = "Smelting", outputItemID = 12359, outputCount = 1,
+                    reagents = {
+                        { itemID = 10620, name = "Thorium Ore", count = 1 }, -- 35s (saves 15s vs 50s AH Thorium Bar)
+                    },
+                },
+                [8171] = {
+                    recipeID = 19050, name = "Cured Rugged Hide", profession = "Leatherworking", outputItemID = 8171, outputCount = 1,
+                    reagents = {
+                        { itemID = 8170, name = "Rugged Leather", count = 1 },
+                    },
+                },
+            }
+            local lwCraft = {
+                recipeID = 90500, name = "Timbermaw Test Gloves", profession = "Leatherworking", outputItemID = 19049, outputCount = 1,
+                reagents = {
+                    { itemID = 12810, name = "Enchanted Leather", count = 6 },
+                    { itemID = 12359, name = "Thorium Bar",       count = 2 },
+                },
+            }
+            local function subPriceLookup(id)
+                if id == 12810 then return 6000 end  -- Enchanted Leather AH: 60s (sub-craft would be 50s, saving 10s)
+                if id == 8170  then return 2000 end  -- Rugged Leather: 20s
+                if id == 16202 then return 3000 end  -- Lesser Eternal Essence: 30s
+                if id == 12359 then return 5000 end  -- Thorium Bar AH: 50s
+                if id == 10620 then return 3500 end  -- Thorium Ore AH: 35s
+                if id == 19049 then return 80000 end -- Gloves AH: 8g
+                return nil
+            end
+
+            local evGloves = Crafting:EvaluateRecipe(lwCraft, subPriceLookup, subRecipeMap)
+            -- 6x Enchanted Leather MUST use 60s AH Buy (360s), while 2x Thorium Bar uses owned Smelting sub-craft @ 35s (70s) => 430s (43000c)
+            assertEq(evGloves and evGloves.craftCost, 43000, "Excludes unowned Enchanting sub-craft (uses 60s AH) while allowing owned Smelting sub-craft (35s)")
+            assertEq(evGloves and #evGloves.subCrafts, 1, "Only 1 sub-craft suggestion (Smelt Thorium) is shown; Enchanted Leather is excluded")
+            assertEq(evGloves and evGloves.subCrafts[1].itemID, 12359, "Suggested sub-craft is strictly the owned Mining/Smelting bar")
+
+            local lwShop = CQ:BuildShoppingList(
+                { { recipeID = 90500, name = "Timbermaw Test Gloves", qty = 1, reagents = lwCraft.reagents } },
+                function() return 0 end,
+                subPriceLookup,
+                subRecipeMap
+            )
+            local hasEnchLeather, hasEssence, hasThoriumOre = false, false, false
+            for _, r in ipairs(lwShop) do
+                if r.itemID == 12810 then hasEnchLeather = true end
+                if r.itemID == 16202 then hasEssence = true end
+                if r.itemID == 10620 then hasThoriumOre = true end
+            end
+            assertEq(hasEnchLeather, true, "Shopping list buys Enchanted Leather directly instead of expanding unowned Enchanting mats")
+            assertEq(hasEssence, false, "Shopping list does NOT ask non-Enchanter to buy Lesser Eternal Essence")
+            assertEq(hasThoriumOre, true, "Shopping list still expands owned Mining/Smelting sub-craft into Thorium Ore")
+
+            -- Top-level /wgh items lookup on Enchanted Leather itself STILL shows its 50s craft cost!
+            local topEnchLeatherCost = Crafting:ComputeFastUnitCraftCost(subRecipeMap[12810], subPriceLookup, subRecipeMap)
+            assertEq(topEnchLeatherCost, 5000, "Top-level /wgh items craft cost still evaluates unowned Enchanting recipe at 50s")
+
+            -- Within an owned & scanned profession, unlearned recipes from another player's link are also excluded from sub-crafts
+            targetWGH.realmDB.ownScannedProfs = { ["Char-LW"] = { ["leatherworking"] = true } }
+            assertEq(Crafting:CanPlayerSubCraft(subRecipeMap[8171], "Char-LW"), false, "Unlearned high-level recipe from linked profession is excluded once own profession is scanned")
+            subRecipeMap[8171].learnedChars = { ["Char-LW"] = true }
+            assertEq(Crafting:CanPlayerSubCraft(subRecipeMap[8171], "Char-LW"), true, "Learned recipe in own scanned profession is allowed as a sub-craft")
+        end)
+
+        Compat.PlayerHasProfession = origHasProf
+        assertEq(okSub, true, "Sub-craft profession ownership tests ran cleanly: " .. tostring(subErr))
+    end
 end)

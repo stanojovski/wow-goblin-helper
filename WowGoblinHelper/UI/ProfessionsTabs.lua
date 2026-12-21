@@ -16,6 +16,19 @@ local skillList, skillModeBtn, skillDetail, skillCapBanner, skillCapBannerText
 local useNetResale = true
 local selectedSkillEntry = nil
 
+local function FormatRecipeCraftCost(e)
+    if not e or e.craftCost == nil then
+        return WGH.Utils.FormatMoney(nil)
+    end
+    if e.hasBoPReagents then
+        if e.craftCost > 0 then
+            return "|cffffaa44[!]|r " .. WGH.Utils.FormatMoney(e.craftCost)
+        end
+        return "|cffffaa44BoP Only|r"
+    end
+    return WGH.Utils.FormatMoney(e.craftCost)
+end
+
 --------------------------------------------------------------------------------
 -- TAB 1: PROFITABLE CRAFTS
 --------------------------------------------------------------------------------
@@ -52,7 +65,7 @@ function Professions:BuildProfitView()
                 return e.recipe.outputLink or e.recipe.name
             end,
         },
-        { title = "Craft Cost", width = 104, align = "RIGHT", defaultAsc = true, sortKey = "craftCost", getter = function(e) return WGH.Utils.FormatMoney(e.craftCost) end },
+        { title = "Craft Cost", width = 104, align = "RIGHT", defaultAsc = true, sortKey = "craftCost", getter = FormatRecipeCraftCost },
         { title = "AH Net", width = 104, align = "RIGHT", sortKey = "ahNet", getter = function(e) return WGH.Utils.FormatMoney(e.ahNet) end },
         { title = "Profit", width = 112, align = "RIGHT", defaultSort = true, sortKey = "netProfit", getter = function(e) return WGH.Utils.FormatProfitLoss(e.netProfit) end },
         {
@@ -158,12 +171,17 @@ function Professions:UpdateProfitDetail()
     local parts = {}
     for _, b in ipairs(e.breakdown or {}) do
         local tag = ""
-        if b.method == "VENDOR" then
-            tag = " |cff44ff44(Vendor)|r"
-        elseif b.method == "CRAFT" then
-            tag = " |cff44ff44(Sub-craft)|r"
+        local costStr
+        if b.method == "BOP" then
+            costStr = "|cffffaa44BoP (Farm)|r"
+        else
+            if b.method == "VENDOR" then
+                tag = " |cff44ff44(Vendor)|r"
+            elseif b.method == "CRAFT" then
+                tag = b.isBoP and " |cffffaa44(Sub-craft+BoP)|r" or " |cff44ff44(Sub-craft)|r"
+            end
+            costStr = b.totalCost and WGH.Utils.FormatMoney(b.totalCost) or "|cffff5555?|r"
         end
-        local costStr = b.totalCost and WGH.Utils.FormatMoney(b.totalCost) or "|cffff5555?|r"
         parts[#parts + 1] = string.format("%dx %s: %s%s", b.count, b.name, costStr, tag)
     end
     local text = table.concat(parts, "  |  ")
@@ -267,6 +285,8 @@ function Professions:BuildQueueView()
                 local display = WGH.Utils.ResolveItemDisplay(s)
                 if s.source == "VENDOR" then
                     return "|cff44ff44[Vendor]|r " .. display
+                elseif s.source == "BOP" then
+                    return "|cffffaa44[BoP]|r " .. display
                 end
                 return display
             end,
@@ -274,7 +294,17 @@ function Professions:BuildQueueView()
         { title = "Need", width = 52, align = "RIGHT", getter = function(s) return tostring(s.needed) end },
         { title = "Own", width = 52, align = "RIGHT", getter = function(s) return tostring(s.owned) end },
         { title = "Buy", width = 52, align = "RIGHT", getter = function(s) return "|cffffcc00" .. tostring(s.missing) .. "|r" end },
-        { title = "Est Cost", width = 148, align = "RIGHT", getter = function(s) return WGH.Utils.FormatMoney(s.totalCost) end },
+        {
+            title = "Est Cost",
+            width = 148,
+            align = "RIGHT",
+            getter = function(s)
+                if s.source == "BOP" then
+                    return "|cffffaa44Farm (BoP)|r"
+                end
+                return WGH.Utils.FormatMoney(s.totalCost)
+            end,
+        },
     }
 
     shoppingList = WGH.Widgets.CreateScrollList(view, 626, 184, 22, sCols, function(s)
@@ -282,6 +312,9 @@ function Professions:BuildQueueView()
             local crafting = WGH:GetModule("Crafting")
             local src = (crafting and crafting.GetVendorSupplySource and crafting:GetVendorSupplySource(s.itemID)) or "NPC Supplier"
             WGH:Print("Buy " .. tostring(s.missing) .. "x " .. (s.itemLink or s.name) .. " from |cffffd100" .. src .. "|r (" .. WGH.Utils.FormatMoney(s.unitPrice) .. " each).")
+            return
+        elseif s.source == "BOP" then
+            WGH:Print("Farm " .. tostring(s.missing) .. "x " .. (s.itemLink or s.name) .. " — |cffffaa44Bind on Pickup|r reagent (cannot be bought on the AH).")
             return
         end
         local ah = WGH:GetModule("AuctionHouse")
@@ -373,7 +406,7 @@ function Professions:BuildSkillUpView()
                 return planner and planner:GetDifficultyLabel(s.difficulty) or ""
             end,
         },
-        { title = "Craft Cost", width = 102, align = "RIGHT", defaultAsc = true, sortKey = "craftCost", getter = function(s) return WGH.Utils.FormatMoney(s.craftCost) end },
+        { title = "Craft Cost", width = 102, align = "RIGHT", defaultAsc = true, sortKey = "craftCost", getter = FormatRecipeCraftCost },
         { title = "Net / Craft", width = 108, align = "RIGHT", sortKey = "netPerCraft", getter = function(s) return WGH.Utils.FormatProfitLoss(s.netPerCraft) end },
         {
             title = "Net / +1 Skill",

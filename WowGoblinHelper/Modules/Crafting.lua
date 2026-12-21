@@ -4,10 +4,12 @@ local WGH = ns.WGH
 local Crafting = WGH:RegisterModule("Crafting", {})
 
 local MAX_SUBCRAFT_DEPTH = 4
+Crafting.MAX_SUBCRAFT_DEPTH = MAX_SUBCRAFT_DEPTH
 local activeRecipes = {}
-local craftCostCache = {}
-local craftCostCacheVersion = -1
+local lastKnownProfSig = nil
 local recipeMapByDB = setmetatable({}, { __mode = "k" })
+
+Crafting.costVersion = 0
 
 local VS = WGH.VendorSupplies or {}
 local VENDOR_REAGENT_PRICES = VS.PRICES or {}
@@ -59,7 +61,7 @@ function Crafting:GetAllVendorSupplies()
 end
 
 function Crafting:InvalidateCostCache()
-    craftCostCacheVersion = -1
+    self.costVersion = (self.costVersion or 0) + 1
 end
 
 function Crafting:InvalidateRecipeMap()
@@ -110,8 +112,11 @@ function Crafting:OnBarteringCheck()
     local nowBart = WGH.Compat.DetectBarteringRank and WGH.Compat.DetectBarteringRank() or 0
     local prevChef = WGH.Compat.GetDetectedMasterChefRank and WGH.Compat.GetDetectedMasterChefRank() or 0
     local nowChef = WGH.Compat.DetectMasterChefRank and WGH.Compat.DetectMasterChefRank() or 0
+    local nowProfSig = WGH.Compat.GetPlayerProfessionsSignature and WGH.Compat.GetPlayerProfessionsSignature() or ""
+    local profChanged = (lastKnownProfSig ~= nil and nowProfSig ~= lastKnownProfSig)
+    lastKnownProfSig = nowProfSig
 
-    if nowBart ~= prevBart or nowChef ~= prevChef then
+    if nowBart ~= prevBart or nowChef ~= prevChef or profChanged then
         self:InvalidateCostCache()
         if nowBart ~= prevBart then
             local arb = WGH:GetModule("Arbitrage")
@@ -132,6 +137,9 @@ function Crafting:OnBarteringCheck()
 end
 
 function Crafting:OnDisable()
+    if self.ResetFastSolverState then
+        self:ResetFastSolverState()
+    end
     WGH.Events:UnregisterAll(self)
 end
 
@@ -145,14 +153,39 @@ function Crafting:ScanCurrentProfession()
         return activeRecipes
     end
     activeRecipes = recipes
-    craftCostCacheVersion = -1
+    self:InvalidateCostCache()
 
     local realmDB = WGH.Database:GetRealmDB()
     if realmDB then
         realmDB.recipesBySpell = realmDB.recipesBySpell or {}
+        local isForeign = WGH.Compat.IsTradeSkillForeign and WGH.Compat.IsTradeSkillForeign() or false
+        local charKey = (not isForeign and WGH.Compat.GetCharacterKey) and WGH.Compat.GetCharacterKey() or nil
+        local openProfKey = (charKey and recipes[1] and recipes[1].profession and WGH.Compat.NormalizeProfessionKey)
+            and WGH.Compat.NormalizeProfessionKey(recipes[1].profession) or nil
+        if charKey and openProfKey then
+            realmDB.ownScannedProfs = realmDB.ownScannedProfs or {}
+            realmDB.ownScannedProfs[charKey] = realmDB.ownScannedProfs[charKey] or {}
+            realmDB.ownScannedProfs[charKey][openProfKey] = true
+            for _, existingRec in pairs(realmDB.recipesBySpell) do
+                if type(existingRec) == "table" and existingRec.learnedChars and existingRec.learnedChars[charKey] then
+                    local exKey = WGH.Compat.NormalizeProfessionKey(existingRec.profession)
+                    if exKey == openProfKey then
+                        existingRec.learnedChars[charKey] = nil
+                    end
+                end
+            end
+        end
+
         local outMap = self:GetRecipeMap()
         for _, r in ipairs(recipes) do
             if r.reagents and #r.reagents > 0 then
+                local sid = r.recipeID or (r.outputItemID and (1000000 + r.outputItemID)) or nil
+                local prevSaved = sid and realmDB.recipesBySpell[sid] or nil
+                local learnedChars = (type(prevSaved) == "table" and type(prevSaved.learnedChars) == "table") and prevSaved.learnedChars or nil
+                if charKey then
+                    learnedChars = learnedChars or {}
+                    learnedChars[charKey] = true
+                end
                 local saved = {
                     recipeID = r.recipeID,
                     name = r.name,
@@ -161,8 +194,8 @@ function Crafting:ScanCurrentProfession()
                     outputItemID = r.outputItemID,
                     outputCount = r.outputCount or 1,
                     reagents = r.reagents,
+                    learnedChars = learnedChars,
                 }
-                local sid = r.recipeID or (r.outputItemID and (1000000 + r.outputItemID)) or nil
                 if sid then
                     realmDB.recipesBySpell[sid] = saved
                 end
@@ -209,11 +242,52 @@ function Crafting:GetRecipeMap()
     return cached
 end
 
--- Pure recursive cost resolver: compares NPC Vendor vs AH Buy vs Sub-Craft from raw mats
--- Returns: unitCost (or nil), method ("VENDOR"|"BUY"|"CRAFT"|nil), savingsPerUnit, subRecipe
-function Crafting:ResolveReagentCost(itemID, priceFn, recipeMap, depth, visited)
+function Crafting.GetCachedBindType(itemID)
+    if not itemID or not (WGH.Compat and WGH.Compat.GetItemInfoCached) then
+        return nil
+    end
+    local name, _, _, _, _, _, _, _, _, _, _, _, _, bindType = WGH.Compat.GetItemInfoCached(itemID)
+    if not name then
+        return nil
+    end
+    return bindType
+end
+
+function Crafting.IsBindOnPickupType(bindType)
+    return bindType == 1 or bindType == 4
+end
+
+-- Returns true ONLY when the active character actually owns `subRecipe.profession` (and learned the recipe if scanned).
+-- Top-level recipes in /wgh items continue using all scanned recipes, while sub-crafts strictly require personal capability!
+function Crafting:CanPlayerSubCraft(subRecipe, charKey)
+    if type(subRecipe) ~= "table" then
+        return false
+    end
+    local prof = subRecipe.profession
+    if not prof or prof == "" then
+        return true
+    end
+    if not (WGH.Compat and WGH.Compat.PlayerHasProfession and WGH.Compat.PlayerHasProfession(prof)) then
+        return false
+    end
+    charKey = charKey or (WGH.Compat and WGH.Compat.GetCharacterKey and WGH.Compat.GetCharacterKey()) or nil
+    if charKey and WGH.Compat.NormalizeProfessionKey then
+        local realmDB = WGH.Database and WGH.Database:GetRealmDB()
+        local profKey = WGH.Compat.NormalizeProfessionKey(prof)
+        local ownMap = realmDB and realmDB.ownScannedProfs and realmDB.ownScannedProfs[charKey] or nil
+        if ownMap and profKey and ownMap[profKey] then
+            return (type(subRecipe.learnedChars) == "table" and subRecipe.learnedChars[charKey] == true) or false
+        end
+    end
+    return true
+end
+
+-- Pure recursive cost resolver: compares NPC Vendor vs AH Buy vs Sub-Craft from raw mats (and detects self-farmed BoP mats)
+-- Returns: unitCost (or nil), method ("VENDOR"|"BUY"|"CRAFT"|"BOP"|nil), savingsPerUnit, subRecipe, hasBoP
+function Crafting:ResolveReagentCost(itemID, priceFn, recipeMap, depth, visited, bindTypeFn)
     depth = depth or 0
     visited = visited or {}
+    bindTypeFn = bindTypeFn or Crafting.GetCachedBindType
 
     local vendorBuy = self:GetVendorReagentPrice(itemID)
     local buyPrice, buyMethod = nil, nil
@@ -230,55 +304,102 @@ function Crafting:ResolveReagentCost(itemID, priceFn, recipeMap, depth, visited)
     end
 
     local subRecipe = (depth < MAX_SUBCRAFT_DEPTH and not visited[itemID] and recipeMap) and recipeMap[itemID] or nil
+    if subRecipe and not self:CanPlayerSubCraft(subRecipe) then
+        subRecipe = nil
+    end
 
     local craftUnitCost = nil
+    local subHasBoP = false
     if subRecipe and subRecipe.reagents and #subRecipe.reagents > 0 then
         visited[itemID] = true
         local total = 0
         local valid = true
         for _, reg in ipairs(subRecipe.reagents) do
-            local rCost = self:ResolveReagentCost(reg.itemID, priceFn, recipeMap, depth + 1, visited)
-            if not rCost then
+            local rCost, _, _, _, rBoP = self:ResolveReagentCost(reg.itemID, priceFn, recipeMap, depth + 1, visited, bindTypeFn)
+            if rCost == nil then
                 valid = false
                 break
+            end
+            if rBoP then
+                subHasBoP = true
             end
             total = total + (rCost * (reg.count or 1))
         end
         visited[itemID] = nil
 
-        if valid and total > 0 then
+        if valid and (total > 0 or subHasBoP) then
             local baseYield = (subRecipe.outputCount and subRecipe.outputCount > 0) and subRecipe.outputCount or 1
             local yield = baseYield * self:GetRecipeYieldMultiplier(subRecipe)
             craftUnitCost = WGH.Utils.Round(total / yield)
         end
     end
 
-    if craftUnitCost and buyPrice then
-        if craftUnitCost < buyPrice then
-            return craftUnitCost, "CRAFT", (buyPrice - craftUnitCost), subRecipe
+    if craftUnitCost ~= nil and buyPrice then
+        -- Never suggest burning a BoP sub-reagent when the intermediate reagent is directly buyable for gold!
+        if not subHasBoP and craftUnitCost < buyPrice then
+            return craftUnitCost, "CRAFT", (buyPrice - craftUnitCost), subRecipe, false
         else
-            return buyPrice, buyMethod, 0, nil
+            return buyPrice, buyMethod, 0, nil, false
         end
-    elseif craftUnitCost then
-        return craftUnitCost, "CRAFT", 0, subRecipe
+    elseif craftUnitCost ~= nil then
+        return craftUnitCost, "CRAFT", 0, subRecipe, subHasBoP
     elseif buyPrice then
-        return buyPrice, buyMethod, 0, nil
+        return buyPrice, buyMethod, 0, nil, false
     end
 
-    return nil, nil, 0, nil
+    local bindType = bindTypeFn and bindTypeFn(itemID) or nil
+    if Crafting.IsBindOnPickupType(bindType) then
+        return 0, "BOP", 0, nil, true
+    end
+
+    return nil, nil, 0, nil, false
 end
 
--- Pure deterministic recipe profit evaluator (supports both item-producing recipes and Enchanting spell recipes)
-function Crafting:EvaluateRecipe(recipe, priceFn, recipeMap)
+local function CollectBoPLeafReagents(self, subRecipe, craftsMult, priceFn, recipeMap, bindTypeFn, depth, visited, outBoPMap, outBoPOrder)
+    if not subRecipe or not subRecipe.reagents or depth > MAX_SUBCRAFT_DEPTH then
+        return
+    end
+    for _, reg in ipairs(subRecipe.reagents) do
+        local qty = (reg.count or 1) * craftsMult
+        local _, method, _, nestedSub, hasBoP = self:ResolveReagentCost(reg.itemID, priceFn, recipeMap, depth, visited, bindTypeFn)
+        if method == "BOP" then
+            local rec = outBoPMap[reg.itemID]
+            if not rec then
+                local cName, cLink = WGH.Compat.GetItemInfoCached(reg.itemID)
+                rec = {
+                    itemID = reg.itemID,
+                    name = cName or reg.name or ("Item " .. reg.itemID),
+                    itemLink = cLink,
+                    count = 0,
+                }
+                outBoPMap[reg.itemID] = rec
+                outBoPOrder[#outBoPOrder + 1] = rec
+            end
+            rec.count = rec.count + qty
+        elseif method == "CRAFT" and hasBoP and nestedSub and not visited[reg.itemID] then
+            local yield = (nestedSub.outputCount and nestedSub.outputCount > 0) and nestedSub.outputCount or 1
+            visited[reg.itemID] = true
+            CollectBoPLeafReagents(self, nestedSub, math.ceil(qty / yield), priceFn, recipeMap, bindTypeFn, depth + 1, visited, outBoPMap, outBoPOrder)
+            visited[reg.itemID] = nil
+        end
+    end
+end
+
+-- Pure deterministic recipe profit evaluator (supports item crafts, Enchanting spells, and BoP-reagent recipes)
+function Crafting:EvaluateRecipe(recipe, priceFn, recipeMap, bindTypeFn)
     if not recipe or not recipe.reagents then
         return nil
     end
     recipeMap = recipeMap or self:GetRecipeMap()
+    bindTypeFn = bindTypeFn or Crafting.GetCachedBindType
 
     local totalCost = 0
     local missingPriceCount = 0
+    local uncachedReagentCount = 0
     local subCrafts = {}
     local breakdown = {}
+    local excludedBoP = {}
+    local bopByID = {}
 
     local visited = {}
     if recipe.outputItemID then
@@ -287,37 +408,65 @@ function Crafting:EvaluateRecipe(recipe, priceFn, recipeMap)
 
     for _, reg in ipairs(recipe.reagents) do
         local qty = reg.count or 1
-        local unitCost, method, savings, subRecipe =
-            self:ResolveReagentCost(reg.itemID, priceFn, recipeMap, 1, visited)
-        if unitCost then
+        local cachedName, cachedLink, _, _, _, _, _, _, _, _, _, _, _, cachedBind = WGH.Compat.GetItemInfoCached(reg.itemID)
+        if cachedName then
+            if reg.isBoP == nil then
+                reg.isBoP = Crafting.IsBindOnPickupType(cachedBind)
+            end
+            if not reg.name or reg.name:find("^Item %d+$") then
+                reg.name = cachedName
+            end
+        else
+            self:EnqueueReagentWarmup(reg.itemID)
+        end
+        local bName = cachedName or reg.name or ("Item " .. reg.itemID)
+
+        local unitCost, method, savings, subRecipe, regHasBoP =
+            self:ResolveReagentCost(reg.itemID, priceFn, recipeMap, 1, visited, bindTypeFn)
+        if method == "BOP" then
+            local rec = bopByID[reg.itemID]
+            if not rec then
+                rec = { itemID = reg.itemID, name = bName, itemLink = cachedLink, count = 0 }
+                bopByID[reg.itemID] = rec
+                excludedBoP[#excludedBoP + 1] = rec
+            end
+            rec.count = rec.count + qty
+        elseif unitCost ~= nil then
             totalCost = totalCost + (unitCost * qty)
+            if method == "CRAFT" and regHasBoP and subRecipe then
+                local yield = (subRecipe.outputCount and subRecipe.outputCount > 0) and subRecipe.outputCount or 1
+                visited[reg.itemID] = true
+                CollectBoPLeafReagents(self, subRecipe, math.ceil(qty / yield), priceFn, recipeMap, bindTypeFn, 2, visited, bopByID, excludedBoP)
+                visited[reg.itemID] = nil
+            end
         else
             missingPriceCount = missingPriceCount + 1
+            if not cachedName and bindTypeFn == Crafting.GetCachedBindType then
+                uncachedReagentCount = uncachedReagentCount + 1
+            end
         end
-        local cachedName = WGH.Compat.GetItemInfoCached(reg.itemID)
-        if not cachedName then
-            WGH.Compat.RequestLoadItemData(reg.itemID)
-        end
+
         if method == "CRAFT" and savings and savings > 0 then
-            local rName = cachedName or reg.name or (subRecipe and subRecipe.name) or ("Item " .. reg.itemID)
             subCrafts[#subCrafts + 1] = {
                 itemID = reg.itemID,
-                name = rName,
+                name = bName,
                 qty = qty,
                 totalSavings = savings * qty,
             }
         end
-        local bName = cachedName or reg.name or ("Item " .. reg.itemID)
         breakdown[#breakdown + 1] = {
             itemID = reg.itemID,
             name = bName,
+            itemLink = cachedLink,
             count = qty,
-            unitCost = unitCost,
-            totalCost = unitCost and (unitCost * qty) or nil,
+            unitCost = (method ~= "BOP") and unitCost or nil,
+            totalCost = (method ~= "BOP" and unitCost ~= nil) and (unitCost * qty) or nil,
+            isBoP = (method == "BOP") or (regHasBoP == true) or nil,
             method = method or "MISSING",
         }
     end
 
+    local hasBoPReagents = (#excludedBoP > 0)
     local baseOutCount = (recipe.outputCount and recipe.outputCount > 0) and recipe.outputCount or 1
     local yieldMult = self:GetRecipeYieldMultiplier(recipe)
     local outCount = baseOutCount * yieldMult
@@ -334,17 +483,28 @@ function Crafting:EvaluateRecipe(recipe, priceFn, recipeMap)
         end
     end
 
+    local canPrice = (missingPriceCount == 0) and (totalCost > 0 or hasBoPReagents)
+    local craftCost = canPrice and totalCost or nil
+    local craftCostPerUnit = nil
+    if canPrice then
+        craftCostPerUnit = (totalCost > 0) and WGH.Utils.Round(totalCost / outCount) or 0
+    end
+
     local netProfit = nil
     local marginPct = nil
-    if ahNet and missingPriceCount == 0 and totalCost > 0 then
+    if ahNet and canPrice then
         netProfit = ahNet - totalCost
-        marginPct = netProfit / totalCost
+        if totalCost > 0 then
+            marginPct = netProfit / totalCost
+        end
     end
 
     return {
         recipe = recipe,
-        craftCost = (missingPriceCount == 0) and totalCost or nil,
-        craftCostPerUnit = (missingPriceCount == 0 and totalCost > 0) and WGH.Utils.Round(totalCost / outCount) or nil,
+        craftCost = craftCost,
+        craftCostPerUnit = craftCostPerUnit,
+        hasBoPReagents = hasBoPReagents,
+        excludedBoP = excludedBoP,
         expectedOutput = outCount,
         bonusYieldPct = bonusYieldPct,
         ahValue = ahValue,
@@ -353,41 +513,10 @@ function Crafting:EvaluateRecipe(recipe, priceFn, recipeMap)
         netProfit = netProfit,
         marginPct = marginPct,
         missingPriceCount = missingPriceCount,
+        uncachedReagentCount = uncachedReagentCount,
         subCrafts = subCrafts,
         breakdown = breakdown,
     }
-end
-
--- Hook called by Tooltips.lua — cached per pricing version
-function Crafting:GetCraftCostForItem(itemID)
-    if not itemID then
-        return nil
-    end
-    local pricing = WGH:GetModule("Pricing")
-    if not pricing then
-        return nil
-    end
-    local ver = pricing.dataVersion or 0
-    if craftCostCacheVersion ~= ver then
-        WGH.Utils.Wipe(craftCostCache)
-        craftCostCacheVersion = ver
-    end
-
-    local cached = craftCostCache[itemID]
-    if cached ~= nil then
-        return cached ~= false and cached or nil
-    end
-
-    local recipeMap = self:GetRecipeMap()
-    local recipe = recipeMap[itemID]
-    if not recipe then
-        craftCostCache[itemID] = false
-        return nil
-    end
-    local eval = self:EvaluateRecipe(recipe, BestPriceLookup, recipeMap)
-    local cost = eval and eval.craftCostPerUnit or nil
-    craftCostCache[itemID] = cost or false
-    return cost
 end
 
 function Crafting:EvaluateActiveRecipes()

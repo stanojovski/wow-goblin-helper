@@ -119,6 +119,8 @@ function ShoppingPopout:BuildPanel()
                 local display = WGH.Utils.ResolveItemDisplay(s)
                 if s.source == "VENDOR" then
                     return "|cff44ff44[Vendor]|r " .. display
+                elseif s.source == "BOP" then
+                    return "|cffffaa44[BoP]|r " .. display
                 end
                 return display
             end,
@@ -126,7 +128,17 @@ function ShoppingPopout:BuildPanel()
         { title = "Need", width = 42, align = "RIGHT", getter = function(s) return tostring(s.needed) end },
         { title = "Own", width = 42, align = "RIGHT", getter = function(s) return tostring(s.owned) end },
         { title = "Buy", width = 44, align = "RIGHT", getter = function(s) return "|cffffcc00" .. tostring(s.missing) .. "|r" end },
-        { title = "Est Cost", width = 118, align = "RIGHT", getter = function(s) return WGH.Utils.FormatMoney(s.totalCost) end },
+        {
+            title = "Est Cost",
+            width = 118,
+            align = "RIGHT",
+            getter = function(s)
+                if s.source == "BOP" then
+                    return "|cffffaa44Farm (BoP)|r"
+                end
+                return WGH.Utils.FormatMoney(s.totalCost)
+            end,
+        },
     }
 
     shopList = WGH.Widgets.CreateScrollList(panel, 476, 250, 22, cols, function(s)
@@ -134,6 +146,9 @@ function ShoppingPopout:BuildPanel()
             local crafting = WGH:GetModule("Crafting")
             local src = (crafting and crafting.GetVendorSupplySource and crafting:GetVendorSupplySource(s.itemID)) or "NPC Supplier"
             WGH:Print("Buy " .. tostring(s.missing) .. "x " .. (s.itemLink or s.name) .. " from |cffffd100" .. src .. "|r (" .. WGH.Utils.FormatMoney(s.unitPrice) .. " each).")
+            return
+        elseif s.source == "BOP" then
+            WGH:Print("Farm " .. tostring(s.missing) .. "x " .. (s.itemLink or s.name) .. " — |cffffaa44Bind on Pickup|r reagent (cannot be bought on the AH).")
             return
         end
         local ah = WGH:GetModule("AuctionHouse")

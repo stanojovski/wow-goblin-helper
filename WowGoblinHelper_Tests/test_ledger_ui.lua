@@ -459,6 +459,14 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
     assertEq(#mockErrLog, 25, "Dev error ring buffer enforces strict 25-entry cap")
     assertEq(mockErrLog[1].err, "err-6", "Dev error ring buffer evicts oldest entries FIFO")
 
+    local taintMsg, taintAddon = ns.FormatTaintDiagnostic("WowGoblinHelper", "UseContainerItem()", true, "ContainerFrame.lua:1420: in function `OnClick'\nTail")
+    assertEq(taintAddon, "WowGoblinHelper", "FormatTaintDiagnostic extracts blamed addon name")
+    assertEq(string.find(taintMsg, "action=UseContainerItem() (combat=true)", 1, true) ~= nil, true, "FormatTaintDiagnostic captures blocked function and combat state")
+    assertEq(string.find(taintMsg, "ContainerFrame.lua:1420", 1, true) ~= nil, true, "FormatTaintDiagnostic includes top stack frame line")
+    local mockTaintLog = {}
+    ns.RecordDevError(mockTaintLog, "ADDON_ACTION_FORBIDDEN", taintMsg, "Taint:" .. taintAddon, nowTs, "Stratholme")
+    assertEq(mockTaintLog[1] and mockTaintLog[1].module, "Taint:WowGoblinHelper", "Blocked protected actions record into dev error log with Taint:<Addon> tag")
+
     -- 16. MinimapButton LibDataBroker / LibDBIcon-1.0 Bridge & Tooltip Renderer
     local MiniBtn = targetWGH:GetModule("MinimapButton")
     local tipLines = {}
@@ -482,6 +490,31 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
     end
     assertEq(type(AHMod.OnNativePostItem), "function", "AuctionHouse defines OnNativePostItem handler to dismiss WGH overlay on bag right-click")
     assertEq(type(AHMod.OnNativeDisplayModeChanged), "function", "AuctionHouse defines OnNativeDisplayModeChanged handler for native AH display mode switches")
+
+    -- Manual Shopping / Deals mode (opt-in centered 'Scan & Filter Deals' trigger per AH visit)
+    do
+        local s = targetWGH.Database:GetSettings()
+        s.deals = s.deals or {}
+        local prevManual = s.deals.manualLoad
+        local okManual, manualErr = pcall(function()
+            s.deals.manualLoad = false
+            AHMod:ResetDealsVisitState()
+            assertEq(AHMod:IsDealsAwaitingManualTrigger(), false, "Default automatic Deals mode does not block auto-loading")
+
+            s.deals.manualLoad = true
+            AHMod:ResetDealsVisitState()
+            assertEq(AHMod:IsDealsAwaitingManualTrigger(), true, "Manual Deals mode awaits centered button click on fresh AH visit")
+
+            AHMod:TriggerManualDealsLoad()
+            assertEq(AHMod:IsDealsAwaitingManualTrigger(), false, "Clicking 'Scan & Filter Deals' unlocks normal filtering for the rest of the AH visit")
+
+            AHMod:ResetDealsVisitState()
+            assertEq(AHMod:IsDealsAwaitingManualTrigger(), true, "Closing/reopening the AH resets Manual Deals mode back to centered button")
+        end)
+        s.deals.manualLoad = prevManual
+        AHMod:ResetDealsVisitState()
+        assertEq(okManual, true, "Manual Shopping / Deals visit state tests ran cleanly: " .. tostring(manualErr))
+    end
 
     -- 17. Peer Version Sync, CHAT_MSG_ADDON Secret Firewall & Login Update Notifier
     assertEq(Events.ShouldDropSecretEvent("CHAT_MSG_ADDON", secretTok, "V:2.7.0", "GUILD", mockIsSecret), true, "Firewall drops secret CHAT_MSG_ADDON prefix (arg1)")

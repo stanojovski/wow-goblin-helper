@@ -238,8 +238,9 @@ end
 
 -- Pure shopping list builder: aggregates missing reagents across queued recipes,
 -- expands cheaper sub-crafts into raw mats when recipeMap is provided, and prices NPC vendor reagents accurately!
-function CraftingQueue:BuildShoppingList(queueEntries, ownedFn, priceFn, recipeMap)
+function CraftingQueue:BuildShoppingList(queueEntries, ownedFn, priceFn, recipeMap, bindTypeFn)
     local crafting = WGH:GetModule("Crafting")
+    bindTypeFn = bindTypeFn or (crafting and crafting.GetCachedBindType) or nil
     local topNeeded = {}
 
     for _, entry in ipairs(queueEntries or {}) do
@@ -279,7 +280,7 @@ function CraftingQueue:BuildShoppingList(queueEntries, ownedFn, priceFn, recipeM
             return
         end
         if crafting and recipeMap and depth < 4 and not visited[itemID] then
-            local _, method, _, subRecipe = crafting:ResolveReagentCost(itemID, priceFn, recipeMap, depth, visited)
+            local _, method, _, subRecipe = crafting:ResolveReagentCost(itemID, priceFn, recipeMap, depth, visited, bindTypeFn)
             if method == "CRAFT" and subRecipe and subRecipe.reagents and #subRecipe.reagents > 0 then
                 local outYield = (subRecipe.outputCount and subRecipe.outputCount > 0) and subRecipe.outputCount or 1
                 local subCraftsNeeded = math.ceil(missingAfterOwned / outYield)
@@ -330,6 +331,11 @@ function CraftingQueue:BuildShoppingList(queueEntries, ownedFn, priceFn, recipeM
                 if ahPrice then
                     unitPrice = ahPrice
                     source = "AH"
+                else
+                    local bt = bindTypeFn and bindTypeFn(itemID) or nil
+                    if crafting and crafting.IsBindOnPickupType and crafting.IsBindOnPickupType(bt) then
+                        source = "BOP"
+                    end
                 end
             end
 

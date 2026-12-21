@@ -51,6 +51,7 @@ local DEFAULT_SETTINGS = {
     },
     deals = {
         categoryFilter = "ALL",       -- "ALL" | "TRADE_GOODS" | "MATS_CONSUMES" | "RECIPES"
+        manualLoad = false,           -- when true, waits for centered 'Scan & Filter Deals' click once per AH visit
     },
     crafting = {
         stockAllAlts = true,          -- Shopping List defaults to All Alts (bags + bank, excluding active AH)

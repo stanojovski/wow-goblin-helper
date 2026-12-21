@@ -140,6 +140,16 @@ function Options:OnInit()
                 WGH.db.settings.merchant.showHelper = v
             end
         end)
+    addCheck("Manual Shopping / Deals Loading (Require Button Click in Deals Tab)",
+        function() return WGH.db.settings.deals and WGH.db.settings.deals.manualLoad == true end,
+        function(v)
+            WGH.db.settings.deals = WGH.db.settings.deals or {}
+            WGH.db.settings.deals.manualLoad = v and true or false
+            local ah = WGH:GetModule("AuctionHouse")
+            if ah and ah.OnDealsManualModeChanged then
+                ah:OnDealsManualModeChanged()
+            end
+        end)
     addCheck("Use External Price Fallback (Auctionator / TSM if installed)",
         function() return WGH.db.settings.useExternalPrices end,
         function(v) WGH.db.settings.useExternalPrices = v end)

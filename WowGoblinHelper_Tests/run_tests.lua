@@ -64,6 +64,40 @@ end
 
 ns.RecordDevError = RecordDevError
 
+local function SanitizeDiagField(val, fallback)
+    if (_G.issecretvalue and _G.issecretvalue(val)) or val == nil then
+        return fallback
+    end
+    local s = tostring(val)
+    return (s ~= "") and s or fallback
+end
+
+local function FormatTaintDiagnostic(taintedAddon, blockedAction, inCombat, stackStr)
+    local addonStr = SanitizeDiagField(taintedAddon, "UnknownAddon")
+    local actionStr = SanitizeDiagField(blockedAction, "UnknownAction")
+    local combatStr = inCombat and "combat=true" or "combat=false"
+    local msg = string.format("addon=%s action=%s (%s)", addonStr, actionStr, combatStr)
+    local cleanStack = SanitizeDiagField(stackStr, "")
+    if cleanStack ~= "" then
+        local firstLine = cleanStack:match("^([^\r\n]+)")
+        if firstLine and firstLine ~= "" then
+            msg = msg .. " | " .. firstLine
+        end
+    end
+    return msg, addonStr
+end
+
+ns.FormatTaintDiagnostic = FormatTaintDiagnostic
+
+local function EnsureDevTaintLogEnabled()
+    if _G.GetCVar and _G.SetCVar then
+        local okGet, cur = pcall(_G.GetCVar, "taintLog")
+        if okGet and (cur == nil or cur == "" or cur == "0") then
+            pcall(_G.SetCVar, "taintLog", "1")
+        end
+    end
+end
+
 local function CreateSandboxRealmDB()
     return {
         craftingQueue = {},
@@ -180,6 +214,30 @@ if WGH then
     if WGH.Events and WGH.Events.SetErrorSink then
         WGH.Events:SetErrorSink(function(event, errStr, moduleName)
             RecordDevError(GetDevErrorLog(), event, errStr, moduleName)
+        end)
+    end
+
+    EnsureDevTaintLogEnabled()
+    if _G.CreateFrame then
+        local diagFrame = _G.CreateFrame("Frame", "WowGoblinHelperDevDiagFrame")
+        diagFrame:RegisterEvent("PLAYER_LOGIN")
+        diagFrame:RegisterEvent("ADDON_ACTION_BLOCKED")
+        diagFrame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+        diagFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+            if event == "PLAYER_LOGIN" then
+                EnsureDevTaintLogEnabled()
+                return
+            end
+            local inCombat = (_G.InCombatLockdown and _G.InCombatLockdown()) and true or false
+            local stackStr = nil
+            if _G.debugstack then
+                local okStack, st = pcall(_G.debugstack, 2, 2, 0)
+                if okStack then
+                    stackStr = st
+                end
+            end
+            local msg, addonStr = FormatTaintDiagnostic(arg1, arg2, inCombat, stackStr)
+            RecordDevError(GetDevErrorLog(), event, msg, "Taint:" .. addonStr)
         end)
     end
 

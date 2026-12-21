@@ -326,7 +326,13 @@ function Compat.RegisterItemTooltipCallback(callback)
             end
 
             local itemLink = nil
-            if itemGUID and C_Item and C_Item.GetItemLinkByGUID then
+            local rawHyperlink = data and data.hyperlink
+            if type(rawHyperlink) == "string" and not (issecretvalue and issecretvalue(rawHyperlink)) then
+                if not itemID or WGH.Utils.GetItemIDFromLink(rawHyperlink) == itemID then
+                    itemLink = rawHyperlink
+                end
+            end
+            if not itemLink and itemGUID and C_Item and C_Item.GetItemLinkByGUID then
                 local ok, gLink = pcall(C_Item.GetItemLinkByGUID, itemGUID)
                 if ok and type(gLink) == "string" and not (issecretvalue and issecretvalue(gLink)) then
                     if not itemID or WGH.Utils.GetItemIDFromLink(gLink) == itemID then
@@ -334,7 +340,8 @@ function Compat.RegisterItemTooltipCallback(callback)
                     end
                 end
             end
-            if not itemLink and tooltip.GetItem then
+            -- Never invoke Lua GameTooltipDataMixin:GetItem() on GUID-backed bag/equipped items or during combat lockdown!
+            if not itemLink and not itemGUID and not (InCombatLockdown and InCombatLockdown()) and tooltip.GetItem then
                 local ok, _, link = pcall(tooltip.GetItem, tooltip)
                 -- On Recipe tooltips (e.g. Plans: Lionheart Helm), tooltip:GetItem() returns the embedded crafted item's link
                 -- instead of the recipe! Only use link if its itemID matches data.id.

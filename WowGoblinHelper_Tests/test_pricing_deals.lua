@@ -292,12 +292,12 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
     assertEq(Pricing:IsScanBusy(), false, "Active browse scan is cleanly stopped after external browse query")
 
     Pricing:RecordItemSnapshot(15409, { 230000 }, 40, nowN2F, targetWGH.realmDB, false, "VERIFIED")
-    Pricing:OnCommodityResults(nil, 15409, {
+    Pricing:HandleCommoditySearch(15409, {
         GetNumCommoditySearchResults = function() return 0 end,
         HasFullCommoditySearchResults = function() return false end,
     })
     assertEq(Pricing:GetMinBuyout(15409), 230000, "In-flight 0-count commodity search event (hasFull=false) preserves 23g minBuyout")
-    Pricing:OnCommodityResults(nil, 15409, {
+    Pricing:HandleCommoditySearch(15409, {
         GetNumCommoditySearchResults = function() return 0 end,
         HasFullCommoditySearchResults = function() return true end,
     })
@@ -305,16 +305,21 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
 
     local testItemKey = { itemID = 999060, itemLevel = 60, itemSuffix = 0, battlePetSpeciesID = 0 }
     Pricing:RecordItemSnapshot(999060, { 1097300 }, 2, nowN2F, targetWGH.realmDB, false, "VERIFIED", nil, testItemKey)
-    Pricing:OnItemSearchResults(nil, testItemKey, {
+    Pricing:HandleItemSearch(testItemKey, {
         GetNumItemSearchResults = function() return 0 end,
         HasFullItemSearchResults = function() return false end,
     })
     assertEq(Pricing:GetMinBuyout(999060), 1097300, "In-flight 0-count item search event (hasFull=false) preserves 109g73s minBuyout")
-    Pricing:OnItemSearchResults(nil, testItemKey, {
+    Pricing:HandleItemSearch(testItemKey, {
         GetNumItemSearchResults = function() return 0 end,
         HasFullItemSearchResults = function() return true end,
     })
     assertEq(Pricing:GetMinBuyout(999060), nil, "Completed 0-count item search event (hasFull=true) clears genuinely sold-out item minBuyout")
+
+    -- Regression guard: Blizzard passes numeric addedAuctionID as arg2 of ITEM_SEARCH_RESULTS_UPDATED on cancel/buy/post
+    local testCancelKey = { itemID = 19049, itemLevel = 60, itemSuffix = 0, battlePetSpeciesID = 0 }
+    local okCancelEvent = pcall(Pricing.OnItemSearchResults, Pricing, "ITEM_SEARCH_RESULTS_UPDATED", testCancelKey, 987654)
+    assertEq(okCancelEvent, true, "OnItemSearchResults ignores numeric addedAuctionID event payload without indexing error")
 
     -- Unverified Bid Protection, Fresh Buyout Preservation & Safe Commodity Pricing
     Pricing:RecordItemSnapshot(999301, { 300000 }, 1, nowTs - 10, nil, false, "BROWSE_UNVERIFIED")
@@ -566,6 +571,12 @@ ns.RegisterSuite("Pricing & Deals", function(ctx)
         craftCostFn = mockCraftFn,
     })
     assertEq(searchGfpp[1] and searchGfpp[1].bestSourceKind, "CRAFT", "Best Source flags 1g25s Craft Cost over 1g80s AH potion")
+
+    local bopBestKind, bopBestPrice = MC.ResolveBestSource(7000000, nil, nil, 3800000, true)
+    assertEq(bopBestKind, "CRAFT_BOP", "Option A: Craft+BoP wins Best Source when buyable mats (380g) beat Faction AH (700g)")
+    assertEq(bopBestPrice, 3800000, "Option A: Best Source reports 380g buyable mat price alongside Craft+BoP badge")
+    local bopHigherKind = MC.ResolveBestSource(3000000, nil, nil, 3800000, true)
+    assertEq(bopHigherKind, "FACTION", "Faction AH wins Best Source when cheaper (300g) than Craft+BoP buyable mats (380g)")
 
     local trendFac = MC:BuildItemTrendDetail(13468, "ALL", {
         factionPrices = mockFacCatalog,

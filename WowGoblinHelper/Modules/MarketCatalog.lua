@@ -29,6 +29,7 @@ local filteredRows = {}
 local seenScratch = {}
 
 local lastIndexPricingVer = -1
+local lastIndexCraftVer = -1
 local lastIndexSource = nil
 local lastIndexBarterRank = nil
 local lastIndexRecipeMap = nil
@@ -148,7 +149,7 @@ function MarketCatalog.MatchesCategory(classID, categoryFilter)
     return true
 end
 
-function MarketCatalog.ResolveBestSource(factionBuyout, neutralBuyout, vendorBuyout, craftCost)
+function MarketCatalog.ResolveBestSource(factionBuyout, neutralBuyout, vendorBuyout, craftCost, craftHasBoP)
     local bestKind = nil
     local bestPrice = nil
 
@@ -162,7 +163,7 @@ function MarketCatalog.ResolveBestSource(factionBuyout, neutralBuyout, vendorBuy
     end
 
     consider("VENDOR", vendorBuyout)
-    consider("CRAFT", craftCost)
+    consider(craftHasBoP and "CRAFT_BOP" or "CRAFT", craftCost)
     consider("FACTION", factionBuyout)
     consider("NEUTRAL", neutralBuyout)
 
@@ -373,35 +374,15 @@ function MarketCatalog:OnItemMetadataLoaded(itemID)
     return SyncLiveRowMetadata(row)
 end
 
-function MarketCatalog:InvalidateIndex()
-    lastIndexPricingVer = -1
-end
-
 --------------------------------------------------------------------------------
 -- POOLED SOURCE INDEX & ZERO-ALLOCATION FILTERING
 --------------------------------------------------------------------------------
-local function ResolveLiveCraftUnitCost(crafting, recipeMap, itemID)
-    if not crafting or not recipeMap then
-        return nil
+local function ResolveLiveCraftUnitCost(crafting, itemID)
+    if not (crafting and crafting.GetCraftCostForItem) then
+        return nil, false
     end
-    local r = recipeMap[itemID]
-    if not r or not r.reagents or #r.reagents == 0 then
-        return nil
-    end
-    local total = 0
-    for _, reg in ipairs(r.reagents) do
-        local rCost = crafting:ResolveReagentCost(reg.itemID, crafting.BestPriceLookup, recipeMap, 1)
-        if not rCost then
-            return nil
-        end
-        total = total + (rCost * (reg.count or 1))
-    end
-    if total <= 0 then
-        return nil
-    end
-    local baseYield = (r.outputCount and r.outputCount > 0) and r.outputCount or 1
-    local yield = baseYield * crafting:GetRecipeYieldMultiplier(r)
-    return WGH.Utils.Round(total / yield)
+    local cost, hasBoP = crafting:GetCraftCostForItem(itemID)
+    return cost, hasBoP == true
 end
 
 local function PopulateRowPricingFields(row, itemID, sourceFilter, fEntry, nEntry, pricing, crafting, recipeMap, todayKey, vendorPriceFn, craftCostFn)
@@ -442,14 +423,15 @@ local function PopulateRowPricingFields(row, itemID, sourceFilter, fEntry, nEntr
         vendorBuy = crafting:GetVendorReagentPrice(itemID)
     end
 
-    local craftCost = nil
+    local craftCost, craftHasBoP = nil, false
     if craftCostFn then
-        craftCost = craftCostFn(itemID)
+        local cVal, cBoP = craftCostFn(itemID)
+        craftCost, craftHasBoP = cVal, (cBoP == true)
     elseif recipeMap then
-        craftCost = ResolveLiveCraftUnitCost(crafting, recipeMap, itemID)
+        craftCost, craftHasBoP = ResolveLiveCraftUnitCost(crafting, itemID)
     end
 
-    local bestKind, bestPrice = MarketCatalog.ResolveBestSource(fBuy, nBuy, vendorBuy, craftCost)
+    local bestKind, bestPrice = MarketCatalog.ResolveBestSource(fBuy, nBuy, vendorBuy, craftCost, craftHasBoP)
 
     local lastSeen = 0
     if sourceFilter == "FACTION" then
@@ -474,16 +456,19 @@ local function PopulateRowPricingFields(row, itemID, sourceFilter, fEntry, nEntr
     row.neutralQty = (nEntry and nEntry.quantity) or 0
     row.vendorBuyout = vendorBuy
     row.craftCost = craftCost
+    row.craftHasBoP = craftHasBoP
 end
 
 local function EnsureLiveSourceIndex(self, sourceFilter)
     local pricing = WGH:GetModule("Pricing")
     local crafting = WGH:GetModule("Crafting")
     local pVer = (pricing and pricing.dataVersion) or 0
+    local cVer = (crafting and crafting.costVersion) or 0
     local barterRank = (WGH.Compat and WGH.Compat.GetBarteringRank and WGH.Compat.GetBarteringRank()) or 0
     local recipeMap = (crafting and crafting.GetRecipeMap) and crafting:GetRecipeMap() or nil
 
     if lastIndexPricingVer == pVer
+        and lastIndexCraftVer == cVer
         and lastIndexSource == sourceFilter
         and lastIndexBarterRank == barterRank
         and lastIndexRecipeMap == recipeMap then
@@ -541,6 +526,7 @@ local function EnsureLiveSourceIndex(self, sourceFilter)
     WGH.Utils.Wipe(seenScratch)
 
     lastIndexPricingVer = pVer
+    lastIndexCraftVer = cVer
     lastIndexSource = sourceFilter
     lastIndexBarterRank = barterRank
     lastIndexRecipeMap = recipeMap

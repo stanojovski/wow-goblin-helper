@@ -47,7 +47,7 @@ function SkillUpPlanner:BuildPlan(recipes, priceFn, recipeMap, useNetAfterResale
         local chance = SKILLUP_CHANCE[recipe.difficulty]
         if chance then
             local eval = crafting:EvaluateRecipe(recipe, priceFn, recipeMap)
-            if eval and eval.craftCost and eval.craftCost > 0 then
+            if eval and eval.craftCost ~= nil and (eval.craftCost > 0 or eval.hasBoPReagents) then
                 local resale = 0
                 local resaleSource = nil
                 if useNetAfterResale then
@@ -68,6 +68,8 @@ function SkillUpPlanner:BuildPlan(recipes, priceFn, recipeMap, useNetAfterResale
                     difficulty = recipe.difficulty,
                     chance = chance,
                     craftCost = eval.craftCost,
+                    hasBoPReagents = eval.hasBoPReagents,
+                    excludedBoP = eval.excludedBoP,
                     ahNet = eval.ahNet,
                     vendorValue = eval.vendorValue,
                     resaleSource = resaleSource,

@@ -2,7 +2,7 @@
 ## Title: WoW Goblin Helper
 ## Notes: Gold-making helper for World of Warcraft: Forever (AH pricing, crafting profits, arbitrage, vendor helper, alt inventory, personal ledger, net worth graph & Gold/Hr farming tracker).
 ## Author: shadowQQ
-## Version: 2.8.1
+## Version: 2.9.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## SavedVariables: WowGoblinHelperDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
@@ -11,19 +11,23 @@ Core/Init.lua
 Core/Utils.lua
 Core/Compat.lua
 Core/CompatTrade.lua
+Core/CompatPerks.lua
 Core/Database.lua
 Core/Events.lua
 Data/DisenchantTable.lua
 Data/VendorSupplies.lua
 Modules/ExternalPrices.lua
 Modules/Pricing.lua
+Modules/PricingProgress.lua
 Modules/PricingScan.lua
 Modules/Arbitrage.lua
 Modules/Crafting.lua
+Modules/CraftingFastSolver.lua
 Modules/CraftingQueue.lua
 Modules/SkillUpPlanner.lua
 Modules/Inventory.lua
 Modules/Ledger.lua
+Modules/LedgerNetWorth.lua
 Modules/LedgerMail.lua
 Modules/LedgerQueries.lua
 Modules/Tooltips.lua
@@ -31,6 +35,7 @@ Modules/Farming.lua
 Modules/VersionCheck.lua
 Modules/MarketCatalog.lua
 UI/Widgets.lua
+UI/WidgetsScrollList.lua
 UI/AuctionHouse.lua
 UI/AHNativeGuard.lua
 UI/AHLiveQueue.lua
@@ -41,8 +46,10 @@ UI/ProfessionsTabs.lua
 UI/ShoppingPopout.lua
 UI/Merchant.lua
 UI/Dashboard.lua
+UI/DashboardGraphMath.lua
 UI/DashboardGraph.lua
 UI/MarketCatalogView.lua
+UI/MarketCatalogDetail.lua
 UI/FarmingOverlay.lua
 UI/MinimapButton.lua
 UI/Options.lua

@@ -14,6 +14,8 @@ local onHideHooked = {}
 
 -- Inline Blizzard Professions overlay state
 local inlineOverlay = nil
+local inlineCraftHit = nil
+local activeInlineEval = nil
 local inlineHooked = false
 local inlineLines = {}
 local itemInfoPending = false
@@ -249,6 +251,41 @@ function Professions:EnsureInlineOverlay()
         tip:SetWidth(250)
         tip:SetJustifyH("LEFT")
         inlineLines.tip = tip
+
+        inlineCraftHit = CreateFrame("Frame", nil, inlineOverlay)
+        inlineCraftHit:SetPoint("TOPLEFT", 0, -18)
+        inlineCraftHit:SetSize(250, 17)
+        inlineCraftHit:EnableMouse(false)
+        inlineCraftHit:SetScript("OnEnter", function(hit)
+            local ev = activeInlineEval
+            if not (ev and ev.hasBoPReagents and GameTooltip) then
+                return
+            end
+            GameTooltip:SetOwner(hit, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("|cffffd100Craft Cost (Buyable Mats Only)|r")
+            GameTooltip:AddLine("Buyable Reagents: |cffffffff" .. WGH.Utils.FormatMoney(ev.craftCost or 0) .. "|r", 0.85, 0.85, 0.85)
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("|cffffaa44Excludes BoP mats (must farm):|r")
+            local bopList = ev.excludedBoP or {}
+            for _, b in ipairs(bopList) do
+                GameTooltip:AddLine("  • " .. tostring(b.count or 1) .. "x " .. tostring(b.itemLink or b.name or "BoP Item"), 0.9, 0.9, 0.9)
+            end
+            if ev.netProfit and ev.netProfit > 0 and #bopList == 1 and (bopList[1].count or 0) > 0 then
+                local perBoP = WGH.Utils.Round(ev.netProfit / bopList[1].count)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(
+                    "|cff44ff44Implied value per " .. tostring(bopList[1].name or "BoP mat") .. ":|r " .. WGH.Utils.FormatMoney(perBoP),
+                    0.85, 0.85, 0.85
+                )
+            end
+            GameTooltip:Show()
+        end)
+        inlineCraftHit:SetScript("OnLeave", function(hit)
+            if GameTooltip and GameTooltip:GetOwner() == hit then
+                GameTooltip:Hide()
+            end
+        end)
+        inlineCraftHit:Hide()
     end
 
     if not inlineHooked and hooksecurefunc and schematicForm.Init then
@@ -318,11 +355,27 @@ function Professions:UpdateInlineOverlay(schematicForm, recipeInfo)
 
     local eval = crafting:EvaluateRecipe(targetRecipe, crafting.BestPriceLookup, crafting:GetRecipeMap())
     if not eval then
+        activeInlineEval = nil
         inlineOverlay:Hide()
         return
     end
+    activeInlineEval = eval
 
-    inlineLines.craftCost:SetText(WGH.Utils.FormatMoney(eval.craftCost))
+    if eval.hasBoPReagents and eval.craftCost ~= nil then
+        local costText = (eval.craftCost > 0) and WGH.Utils.FormatMoney(eval.craftCost) or "|cffffaa44BoP Only|r"
+        inlineLines.craftCost:SetText("|cffffaa44[!]|r " .. costText)
+        if inlineCraftHit then
+            inlineCraftHit:EnableMouse(true)
+            inlineCraftHit:Show()
+        end
+    else
+        inlineLines.craftCost:SetText(WGH.Utils.FormatMoney(eval.craftCost))
+        if inlineCraftHit then
+            inlineCraftHit:EnableMouse(false)
+            inlineCraftHit:Hide()
+        end
+    end
+
     if targetRecipe.outputItemID then
         inlineLines.ahBuyout:SetText(WGH.Utils.FormatMoney(eval.ahValue))
         inlineLines.ahNet:SetText(WGH.Utils.FormatMoney(eval.ahNet))
@@ -342,11 +395,18 @@ function Professions:UpdateInlineOverlay(schematicForm, recipeInfo)
         inlineLines.margin:SetText("|cff888888-|r")
     end
 
-    if eval.subCrafts and #eval.subCrafts > 0 then
+    if eval.missingPriceCount > 0 then
+        inlineLines.tip:SetText("|cffffcc00Missing AH price for " .. eval.missingPriceCount .. " mat(s).|r")
+    elseif eval.hasBoPReagents and eval.excludedBoP and #eval.excludedBoP > 0 then
+        if #eval.excludedBoP == 1 then
+            local b = eval.excludedBoP[1]
+            inlineLines.tip:SetText(string.format("|cffffaa44Excludes BoP:|r %dx %s (hover [!])", b.count or 1, b.name or "BoP"))
+        else
+            inlineLines.tip:SetText(string.format("|cffffaa44Excludes BoP:|r %d BoP mat types (hover [!])", #eval.excludedBoP))
+        end
+    elseif eval.subCrafts and #eval.subCrafts > 0 then
         local s = eval.subCrafts[1]
         inlineLines.tip:SetText(string.format("|cff44ff44Sub-craft:|r %s (saves %s)", s.name, WGH.Utils.FormatMoney(s.totalSavings)))
-    elseif eval.missingPriceCount > 0 then
-        inlineLines.tip:SetText("|cffffcc00Missing AH price for " .. eval.missingPriceCount .. " mat(s).|r")
     elseif eval.bonusYieldPct and eval.bonusYieldPct > 0 then
         inlineLines.tip:SetText(string.format("|cff44ff44Master Chef:|r +%d%% extra yield (%.1fx avg)", eval.bonusYieldPct, eval.expectedOutput or 1))
     else
