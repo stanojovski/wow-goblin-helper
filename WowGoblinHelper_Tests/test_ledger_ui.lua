@@ -491,6 +491,73 @@ ns.RegisterSuite("Ledger, Graph & Native AH UI", function(ctx)
     assertEq(type(AHMod.OnNativePostItem), "function", "AuctionHouse defines OnNativePostItem handler to dismiss WGH overlay on bag right-click")
     assertEq(type(AHMod.OnNativeDisplayModeChanged), "function", "AuctionHouse defines OnNativeDisplayModeChanged handler for native AH display mode switches")
 
+    -- Zero-taint AH overlay dynamic layering & selected-tab detection (Sell -> Deals & Auctions -> Deals bleed-through guard)
+    do
+        local function makeMockFrame(strata, level, children)
+            local st = strata or "MEDIUM"
+            local lv = level or 1
+            local kids = children or {}
+            return {
+                GetFrameStrata = function() return st end,
+                SetFrameStrata = function(_, s) st = s end,
+                GetFrameLevel  = function() return lv end,
+                SetFrameLevel  = function(_, l) lv = l end,
+                GetChildren    = function() return unpack(kids) end,
+            }
+        end
+
+        -- Simulate Blizzard Sell/Auctions panes with elevated frameLevel=500 children (ItemDisplay, PostButton, BuyoutMode, AuctionsTab)
+        local itemDisplay = makeMockFrame("MEDIUM", 500)
+        local postButton = makeMockFrame("MEDIUM", 500)
+        local buyoutCheck = makeMockFrame("MEDIUM", 500)
+        local sellPane = makeMockFrame("MEDIUM", 5, { itemDisplay, postButton, buyoutCheck })
+        local auctionsSubTab = makeMockFrame("MEDIUM", 500)
+        local cancelBtn = makeMockFrame("MEDIUM", 500)
+        local auctionsPane = makeMockFrame("MEDIUM", 5, { auctionsSubTab, cancelBtn })
+
+        local nineSlice = makeMockFrame("MEDIUM", 500)
+        local portrait = makeMockFrame("MEDIUM", 400)
+        local closeBtn = makeMockFrame("MEDIUM", 510)
+        local mockTitleFS = {}
+        local titleCont = makeMockFrame("MEDIUM", 510)
+        titleCont.TitleText = mockTitleFS
+        local tabBuy = { LeftActive = { IsShown = function() return false end }, IsEnabled = function() return true end }
+        local tabSell = { LeftActive = { IsShown = function() return true end }, IsEnabled = function() return false end }
+        local tabAuc = { isSelected = false, IsEnabled = function() return true end }
+
+        local mockAH = makeMockFrame("MEDIUM", 1, { sellPane, auctionsPane, nineSlice, portrait, closeBtn, titleCont })
+        mockAH.NineSlice = nineSlice
+        mockAH.PortraitContainer = portrait
+        mockAH.CloseButton = closeBtn
+        mockAH.TitleContainer = titleCont
+
+        local sStrata, sLevel, iStrata, iLevel, titleStrata, titleLvl =
+            AHMod.ComputeOverlayLayering(mockAH, { tabBuy, tabSell, tabAuc })
+        assertEq(sStrata, "MEDIUM", "Shell keeps MEDIUM strata")
+        assertEq(sLevel < 400, true, "Background shell stays strictly below PortraitContainer (400) & NineSlice (500) so round portrait never clips")
+        assertEq(iStrata, "MEDIUM", "Interactive views keep MEDIUM strata so HIGH-strata popouts stay on top")
+        assertEq(iLevel > 500, true, "Interactive views (y <= -60) sit strictly above 500-level Sell/Auctions buttons for mouse blocking")
+        assertEq(titleStrata, "MEDIUM", "Transparent title overlay matches TitleContainer strata")
+        assertEq(titleLvl > 510, true, "Transparent title overlay renders crisp text above TitleContainer")
+        assertEq(AHMod.ResolveBlizzTitleRegion(mockAH), mockTitleFS, "ResolveBlizzTitleRegion locates native TitleText FontString for SetAlpha silencing")
+
+        -- Verify relative frame-level offsets (+12 scrollbar, +15 manual prompt) survive base frameLevel shifts
+        local mockScroll = makeMockFrame("MEDIUM", 14)
+        local mockPrompt = makeMockFrame("MEDIUM", 17)
+        local mockList = makeMockFrame("MEDIUM", 2, { mockScroll, mockPrompt })
+        local mockRoot = makeMockFrame("MEDIUM", 1, { mockList })
+        AHMod.ApplyFrameTreeLayer(mockRoot, "MEDIUM", 520)
+        assertEq(mockRoot:GetFrameLevel(), 520, "Root overlay shifts to target 520 base level")
+        assertEq(mockList:GetFrameLevel(), 521, "List child shifts cleanly with root (+1)")
+        assertEq(mockScroll:GetFrameLevel(), 533, "Fixed-offset scrollbar preserves exact +13 relative level above root")
+        assertEq(mockPrompt:GetFrameLevel(), 536, "Fixed-offset manual Deals prompt preserves exact +16 relative level above root")
+
+        -- Verify read-only Blizzard active bottom tab detection
+        assertEq(AHMod.IsBlizzTabVisuallySelected(tabBuy, mockAH), false, "Unselected Buy tab stays untouched native button")
+        assertEq(AHMod.IsBlizzTabVisuallySelected(tabSell, mockAH), true, "Selected Sell tab (LeftActive shown) is detected read-only for proxy cover")
+        assertEq(AHMod.IsBlizzTabVisuallySelected(tabAuc, mockAH), false, "Unselected Auctions tab stays untouched native button")
+    end
+
     -- Manual Shopping / Deals mode (opt-in centered 'Scan & Filter Deals' trigger per AH visit)
     do
         local s = targetWGH.Database:GetSettings()

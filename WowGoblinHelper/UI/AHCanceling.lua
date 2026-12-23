@@ -256,6 +256,9 @@ function AH:StartLiveCancelScan()
 end
 
 function AH:OnOwnedAuctionsUpdated()
+    if self:IsContentShown() and self.SyncOverlayChrome then
+        self:SyncOverlayChrome(self:GetActiveTab())
+    end
     if not (C_AuctionHouse and C_AuctionHouse.GetNumOwnedAuctions) then
         return
     end

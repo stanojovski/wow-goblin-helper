@@ -382,3 +382,338 @@ function AH:GuardBlizzSellFrames()
     GuardSingleSellFrame(AuctionHouseFrame.ItemSellFrame)
     self:SyncAllSellFrameEvents()
 end
+
+--------------------------------------------------------------------------------
+-- READ-ONLY BLIZZARD AH HIERARCHY LAYER MEASUREMENT & TAB SELECTION INSPECTION
+--------------------------------------------------------------------------------
+local STRATA_TO_RANK = {
+    WORLD             = 0,
+    BACKGROUND        = 1,
+    LOW               = 2,
+    MEDIUM            = 3,
+    HIGH              = 4,
+    DIALOG            = 5,
+    FULLSCREEN        = 6,
+    FULLSCREEN_DIALOG = 7,
+    TOOLTIP           = 8,
+}
+
+local RANK_TO_STRATA = {
+    [0] = "WORLD",
+    [1] = "BACKGROUND",
+    [2] = "LOW",
+    [3] = "MEDIUM",
+    [4] = "HIGH",
+    [5] = "DIALOG",
+    [6] = "FULLSCREEN",
+    [7] = "FULLSCREEN_DIALOG",
+    [8] = "TOOLTIP",
+}
+
+local chromeIgnoreScratch = {}
+local levelOffsetScratch = {}
+local levelOrderScratch = {}
+
+local function BuildChromeIgnoreSet(ahFrame, blizzTabs)
+    local ignore = WGH.Utils.Wipe(chromeIgnoreScratch)
+    if AH.PopulateOverlayIgnoreSet then
+        AH:PopulateOverlayIgnoreSet(ignore)
+    end
+    if ahFrame then
+        if ahFrame.NineSlice then ignore[ahFrame.NineSlice] = true end
+        if ahFrame.PortraitContainer then ignore[ahFrame.PortraitContainer] = true end
+        if ahFrame.TitleContainer then ignore[ahFrame.TitleContainer] = true end
+        if ahFrame.CloseButton then ignore[ahFrame.CloseButton] = true end
+        if ahFrame.MoneyFrameBorder then ignore[ahFrame.MoneyFrameBorder] = true end
+        if ahFrame.MoneyFrameInset then ignore[ahFrame.MoneyFrameInset] = true end
+        if ahFrame.Bg then ignore[ahFrame.Bg] = true end
+        if ahFrame.TopTileStreaks then ignore[ahFrame.TopTileStreaks] = true end
+    end
+    if blizzTabs then
+        for _, t in ipairs(blizzTabs) do
+            ignore[t] = true
+        end
+    end
+    return ignore
+end
+
+local function ScanDescendantMaxLayer(frame, ignoreSet, depth, bestRank, bestLevel)
+    if not frame or depth > 10 or not frame.GetChildren then
+        return bestRank, bestLevel
+    end
+    local count = select("#", frame:GetChildren())
+    for i = 1, count do
+        local child = select(i, frame:GetChildren())
+        if child and not ignoreSet[child] then
+            local sName = (child.GetFrameStrata and child:GetFrameStrata()) or nil
+            local r = (sName and STRATA_TO_RANK[sName]) or bestRank
+            -- Cap content strata scan at DIALOG (5) so tooltip-strata attachments never hijack window strata
+            if r <= 5 then
+                local lvl = (child.GetFrameLevel and child:GetFrameLevel()) or 0
+                if r > bestRank then
+                    bestRank = r
+                    bestLevel = lvl
+                elseif r == bestRank and lvl > bestLevel then
+                    bestLevel = lvl
+                end
+            end
+            bestRank, bestLevel = ScanDescendantMaxLayer(child, ignoreSet, depth + 1, bestRank, bestLevel)
+        end
+    end
+    return bestRank, bestLevel
+end
+
+function AH.ResolveBlizzTitleRegion(ahFrame)
+    if not ahFrame then
+        return nil
+    end
+    if ahFrame.TitleContainer and ahFrame.TitleContainer.TitleText then
+        return ahFrame.TitleContainer.TitleText
+    end
+    if type(ahFrame.GetTitleText) == "function" then
+        local ok, fs = pcall(ahFrame.GetTitleText, ahFrame)
+        if ok and fs then
+            return fs
+        end
+    end
+    return ahFrame.TitleText or _G.AuctionHouseFrameTitleText or nil
+end
+
+-- Pure read-only measurement of AuctionHouseFrame's hierarchy returning a 2-tier layout:
+--   1. (shellStrata, shellLevel): background shell strictly BELOW PortraitContainer, NineSlice & CloseButton
+--      so the round auctioneer portrait, top horizontal gold divider, and outer gold borders render 100% natively on top!
+--   2. (interactiveStrata, interactiveLevel): interactive views (y <= -60, clear of portrait/borders) strictly ABOVE
+--      500-level Sell/Auctions buttons so invisible alpha=0 widgets never intercept mouse clicks!
+function AH.ComputeOverlayLayering(ahFrame, blizzTabs)
+    if not ahFrame then
+        return "MEDIUM", 20, "MEDIUM", 55, "MEDIUM", 60
+    end
+    local ahStrata = (ahFrame.GetFrameStrata and ahFrame:GetFrameStrata()) or "MEDIUM"
+    local ahRank = STRATA_TO_RANK[ahStrata] or 3
+    local baseLevel = (ahFrame.GetFrameLevel and ahFrame:GetFrameLevel()) or 1
+
+    local ignoreSet = BuildChromeIgnoreSet(ahFrame, blizzTabs)
+    local maxRank, maxLevel = ScanDescendantMaxLayer(ahFrame, ignoreSet, 1, ahRank, baseLevel)
+
+    -- Tier 1: Background shell strictly below PortraitContainer, NineSlice, and CloseButton
+    local minChromeLevel = nil
+    for _, chrome in ipairs({ ahFrame.PortraitContainer, ahFrame.NineSlice, ahFrame.CloseButton }) do
+        if chrome then
+            local cStrata = (chrome.GetFrameStrata and chrome:GetFrameStrata()) or ahStrata
+            local cRank = STRATA_TO_RANK[cStrata] or ahRank
+            local cLevel = (chrome.GetFrameLevel and chrome:GetFrameLevel()) or 0
+            if cRank == ahRank and cLevel > baseLevel then
+                if not minChromeLevel or cLevel < minChromeLevel then
+                    minChromeLevel = cLevel
+                end
+            end
+        end
+    end
+    local shellLevel = baseLevel + 20
+    if minChromeLevel then
+        shellLevel = math.max(baseLevel + 1, math.min(shellLevel, minChromeLevel - 4))
+    end
+
+    -- Tier 2: Interactive views & transparent mouse shields strictly above elevated Sell/Auctions buttons
+    local interactiveRank = math.max(ahRank, maxRank)
+    local interactiveStrata = RANK_TO_STRATA[interactiveRank] or ahStrata
+    local interactiveLevel = math.min(9500, math.max(shellLevel + 5, maxLevel + 2))
+
+    -- Title text holder above TitleContainer / NineSlice (100% transparent — no background box)
+    local titleRank = interactiveRank
+    local titleLevel = interactiveLevel + 2
+    for _, chrome in ipairs({ ahFrame.TitleContainer, ahFrame.NineSlice }) do
+        if chrome then
+            local cStrata = (chrome.GetFrameStrata and chrome:GetFrameStrata()) or ahStrata
+            local cRank = STRATA_TO_RANK[cStrata] or ahRank
+            local cLevel = (chrome.GetFrameLevel and chrome:GetFrameLevel()) or 0
+            if cRank > titleRank then
+                titleRank = cRank
+                titleLevel = cLevel + 1
+            elseif cRank == titleRank and (cLevel + 1) > titleLevel then
+                titleLevel = cLevel + 1
+            end
+        end
+    end
+    local titleStrata = RANK_TO_STRATA[math.min(6, titleRank)] or interactiveStrata
+    titleLevel = math.min(9800, titleLevel)
+
+    return ahStrata, shellLevel, interactiveStrata, interactiveLevel, titleStrata, titleLevel
+end
+
+local function IsSkippedChild(child, skipA, skipB, skipMap)
+    if child == skipA or child == skipB then
+        return true
+    end
+    if type(skipMap) == "table" then
+        for _, v in pairs(skipMap) do
+            if child == v then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function CollectDescendantOffsets(frame, rootBaseLevel, depth, skipA, skipB, skipMap)
+    if not frame or depth > 10 or not frame.GetChildren then
+        return
+    end
+    local count = select("#", frame:GetChildren())
+    for i = 1, count do
+        local child = select(i, frame:GetChildren())
+        if child and not IsSkippedChild(child, skipA, skipB, skipMap) then
+            local cLvl = (child.GetFrameLevel and child:GetFrameLevel()) or (rootBaseLevel + depth)
+            levelOrderScratch[#levelOrderScratch + 1] = child
+            levelOffsetScratch[child] = math.max(1, cLvl - rootBaseLevel)
+            CollectDescendantOffsets(child, rootBaseLevel, depth + 1, skipA, skipB, skipMap)
+        end
+    end
+end
+
+-- Shifts our own WGH contentFrame tree while preserving explicit relative offsets (scrollbars +12, manual prompt +15)
+function AH.ApplyFrameTreeLayer(rootFrame, targetStrata, targetLevel, skipA, skipB, skipMap)
+    if not rootFrame then
+        return
+    end
+    local oldBase = (rootFrame.GetFrameLevel and rootFrame:GetFrameLevel()) or 1
+    WGH.Utils.Wipe(levelOrderScratch)
+    WGH.Utils.Wipe(levelOffsetScratch)
+    CollectDescendantOffsets(rootFrame, oldBase, 1, skipA, skipB, skipMap)
+
+    if rootFrame.SetFrameStrata and targetStrata then
+        rootFrame:SetFrameStrata(targetStrata)
+    end
+    if rootFrame.SetFrameLevel and targetLevel then
+        rootFrame:SetFrameLevel(targetLevel)
+    end
+
+    for i = 1, #levelOrderScratch do
+        local child = levelOrderScratch[i]
+        local desired = targetLevel + (levelOffsetScratch[child] or 1)
+        if child.SetFrameStrata and targetStrata and child.GetFrameStrata and child:GetFrameStrata() ~= targetStrata then
+            child:SetFrameStrata(targetStrata)
+        end
+        if child.SetFrameLevel and child.GetFrameLevel and child:GetFrameLevel() ~= desired then
+            child:SetFrameLevel(desired)
+        end
+    end
+
+    WGH.Utils.Wipe(levelOrderScratch)
+    WGH.Utils.Wipe(levelOffsetScratch)
+end
+
+-- Read-only detection of which Blizzard bottom tab currently displays its active golden state
+function AH.IsBlizzTabVisuallySelected(tab, ahFrame)
+    if not tab then
+        return false
+    end
+    if tab.LeftActive and tab.LeftActive.IsShown and tab.LeftActive:IsShown() then
+        return true
+    end
+    if type(tab.SelectedTextures) == "table" and tab.SelectedTextures[1] and tab.SelectedTextures[1].IsShown and tab.SelectedTextures[1]:IsShown() then
+        return true
+    end
+    if tab.SelectedTexture and tab.SelectedTexture.IsShown and tab.SelectedTexture:IsShown() then
+        return true
+    end
+    if tab.isSelected == true then
+        return true
+    end
+    if type(tab.IsSelected) == "function" then
+        local ok, sel = pcall(tab.IsSelected, tab)
+        if ok and sel == true then
+            return true
+        end
+    end
+    if ahFrame and type(ahFrame.selectedTab) == "number" and tab.GetID and tab:GetID() == ahFrame.selectedTab then
+        return true
+    end
+    if tab.IsEnabled and not tab:IsEnabled() then
+        return true
+    end
+    return false
+end
+
+function AH.ApplyNativeInactiveTabArt(proxy, tab)
+    local srcL = tab and tab.Left
+    local srcM = tab and tab.Middle
+    local srcR = tab and tab.Right
+    if not (srcL and srcM and srcR) then
+        proxy:SetActive(false)
+        return false
+    end
+
+    local lAtlas = srcL.GetAtlas and srcL:GetAtlas() or nil
+    local mAtlas = srcM.GetAtlas and srcM:GetAtlas() or nil
+    local rAtlas = srcR.GetAtlas and srcR:GetAtlas() or nil
+    local lTex = (not lAtlas and srcL.GetTexture) and srcL:GetTexture() or nil
+    local mTex = (not mAtlas and srcM.GetTexture) and srcM:GetTexture() or nil
+    local rTex = (not rAtlas and srcR.GetTexture) and srcR:GetTexture() or nil
+    if not ((lAtlas and mAtlas and rAtlas) or (lTex and mTex and rTex)) then
+        proxy:SetActive(false)
+        return false
+    end
+
+    if not proxy.artLeft then
+        proxy.artLeft = proxy:CreateTexture(nil, "BACKGROUND")
+        proxy.artRight = proxy:CreateTexture(nil, "BACKGROUND")
+        proxy.artMid = proxy:CreateTexture(nil, "BACKGROUND")
+    end
+    if proxy.SetBackdrop then
+        proxy:SetBackdrop(nil)
+    end
+
+    if lAtlas and proxy.artLeft.SetAtlas then
+        proxy.artLeft:SetAtlas(lAtlas, true)
+        proxy.artRight:SetAtlas(rAtlas, true)
+        proxy.artMid:SetAtlas(mAtlas, true)
+    else
+        proxy.artLeft:SetTexture(lTex)
+        proxy.artRight:SetTexture(rTex)
+        proxy.artMid:SetTexture(mTex)
+        if srcL.GetTexCoord then proxy.artLeft:SetTexCoord(srcL:GetTexCoord()) end
+        if srcR.GetTexCoord then proxy.artRight:SetTexCoord(srcR:GetTexCoord()) end
+        if srcM.GetTexCoord then proxy.artMid:SetTexCoord(srcM:GetTexCoord()) end
+        local lw, lh = (srcL.GetWidth and srcL:GetWidth()) or 16, (srcL.GetHeight and srcL:GetHeight()) or 32
+        local rw, rh = (srcR.GetWidth and srcR:GetWidth()) or 16, (srcR.GetHeight and srcR:GetHeight()) or 32
+        local mh = (srcM.GetHeight and srcM:GetHeight()) or lh
+        proxy.artLeft:SetSize(lw, lh)
+        proxy.artRight:SetSize(rw, rh)
+        proxy.artMid:SetHeight(mh)
+    end
+
+    local tLeft = tab.GetLeft and tab:GetLeft() or nil
+    local tRight = tab.GetRight and tab:GetRight() or nil
+    local tTop = tab.GetTop and tab:GetTop() or nil
+    local lLeft = srcL.GetLeft and srcL:GetLeft() or nil
+    local lTop = srcL.GetTop and srcL:GetTop() or nil
+    local rRight = srcR.GetRight and srcR:GetRight() or nil
+    local rTop = srcR.GetTop and srcR:GetTop() or nil
+
+    local lx = (tLeft and lLeft) and (lLeft - tLeft) or 0
+    local ly = (tTop and lTop) and (lTop - tTop) or 0
+    local rx = (tRight and rRight) and (rRight - tRight) or 0
+    local ry = (tTop and rTop) and (rTop - tTop) or ly
+
+    proxy.artLeft:ClearAllPoints()
+    proxy.artLeft:SetPoint("TOPLEFT", proxy, "TOPLEFT", lx, ly)
+    proxy.artRight:ClearAllPoints()
+    proxy.artRight:SetPoint("TOPRIGHT", proxy, "TOPRIGHT", rx, ry)
+    proxy.artMid:ClearAllPoints()
+    proxy.artMid:SetPoint("TOPLEFT", proxy.artLeft, "TOPRIGHT", 0, 0)
+    proxy.artMid:SetPoint("TOPRIGHT", proxy.artRight, "TOPLEFT", 0, 0)
+
+    if proxy.hl then
+        proxy.hl:ClearAllPoints()
+        proxy.hl:SetPoint("TOPLEFT", proxy, "TOPLEFT", 6, -4)
+        proxy.hl:SetPoint("BOTTOMRIGHT", proxy, "BOTTOMRIGHT", -6, 4)
+    end
+
+    if proxy.label then
+        proxy.label:ClearAllPoints()
+        proxy.label:SetPoint("CENTER", proxy, "CENTER", 0, 2)
+        proxy.label:SetTextColor(1.0, 0.82, 0.0)
+    end
+    return true
+end

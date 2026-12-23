@@ -7,10 +7,34 @@ AH.views = {}
 local contentFrame = nil
 local activeTab = nil -- nil when a native Blizzard tab is active; "DEALS" | "CANCEL" otherwise
 local bottomTabs = {}
+local blizzTabProxies = {}
 local hookedTabs = {}
 local displayModeHooked = false
 local pendingRefresh = false
 local shopPopBtn = nil
+local headerScanBtn = nil
+local headerQuickBtn = nil
+local titleMaskFrame = nil
+local titleMaskText = nil
+local bodyMouseShield = nil
+local footerMaskFrame = nil
+
+local BLIZZ_CONTENT_KEYS = {
+    "BrowseResultsFrame",
+    "CategoriesList",
+    "SearchBar",
+    "ItemBuyFrame",
+    "CommoditiesBuyFrame",
+    "ItemSellFrame",
+    "CommoditiesSellFrame",
+    "AuctionsFrame",
+    "WoWTokenResults",
+}
+
+local TAB_WINDOW_TITLES = {
+    DEALS  = "Shopping / Deals",
+    CANCEL = "Canceling",
+}
 
 --------------------------------------------------------------------------------
 -- LIFECYCLE & SHARED STATE ACCESSORS
@@ -215,7 +239,7 @@ local function CreateNativeStyleBottomTab(parent, text, width, onClick)
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
     local btn = CreateFrame("Button", nil, parent, template)
     btn:SetSize(width or 100, 28)
-    btn:SetFrameLevel(parent:GetFrameLevel() + 10)
+    btn:SetFrameLevel(math.max(2, (parent:GetFrameLevel() or 1) + 2))
 
     if btn.SetBackdrop then
         btn:SetBackdrop(BACKDROP_AH_TAB)
@@ -229,6 +253,7 @@ local function CreateNativeStyleBottomTab(parent, text, width, onClick)
     local hl = btn:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 0.82, 0, 0.14)
+    btn.hl = hl
 
     function btn:SetActive(active)
         if active then
@@ -274,6 +299,9 @@ function AH:GetBlizzTabs()
         if AuctionHouseFrame.Tabs then
             for _, t in ipairs(AuctionHouseFrame.Tabs) do add(t) end
         end
+        if AuctionHouseFrame.TabSystem and type(AuctionHouseFrame.TabSystem.tabs) == "table" then
+            for _, t in ipairs(AuctionHouseFrame.TabSystem.tabs) do add(t) end
+        end
         add(AuctionHouseFrame.BuyTab)
         add(AuctionHouseFrame.SellTab)
         add(AuctionHouseFrame.AuctionsTab)
@@ -284,27 +312,220 @@ function AH:GetBlizzTabs()
     return list
 end
 
-local function SyncOverlayFrameLevel()
-    if not contentFrame or not AuctionHouseFrame or not AuctionHouseFrame.GetFrameLevel then
+function AH:PopulateOverlayIgnoreSet(ignore)
+    if contentFrame then ignore[contentFrame] = true end
+    for _, btn in pairs(bottomTabs) do
+        ignore[btn] = true
+    end
+    for _, proxy in pairs(blizzTabProxies) do
+        ignore[proxy] = true
+    end
+end
+
+local function SetBlizzOverlaySilenced(silenced)
+    if not AuctionHouseFrame then
         return
     end
-    local baseLevel = AuctionHouseFrame:GetFrameLevel() or 1
-    local targetLevel = baseLevel + 120
-    local portrait = AuctionHouseFrame.PortraitContainer
-    if portrait and portrait.GetFrameLevel then
-        local pLevel = portrait:GetFrameLevel()
-        if type(pLevel) == "number" and pLevel > (baseLevel + 75) and targetLevel >= (pLevel - 20) then
-            targetLevel = pLevel - 25
+    local targetAlpha = silenced and 0 or 1
+    for _, key in ipairs(BLIZZ_CONTENT_KEYS) do
+        local pane = AuctionHouseFrame[key]
+        if pane and pane.SetAlpha then
+            pane:SetAlpha(targetAlpha)
         end
     end
-    local closeBtn = AuctionHouseFrame.CloseButton
-    if closeBtn and closeBtn.GetFrameLevel then
-        local cLevel = closeBtn:GetFrameLevel()
-        if type(cLevel) == "number" and cLevel > (baseLevel + 75) and targetLevel >= (cLevel - 20) then
-            targetLevel = cLevel - 25
+    local af = AuctionHouseFrame.AuctionsFrame
+    if af and af.CancelAuctionButton and af.CancelAuctionButton.SetAlpha then
+        af.CancelAuctionButton:SetAlpha(targetAlpha)
+    end
+    local titleFS = AH.ResolveBlizzTitleRegion and AH.ResolveBlizzTitleRegion(AuctionHouseFrame) or nil
+    if titleFS and titleFS.SetAlpha then
+        titleFS:SetAlpha(targetAlpha)
+    end
+end
+
+local function RestoreBlizzTabAlphas(self)
+    for _, proxy in pairs(blizzTabProxies) do
+        proxy:Hide()
+    end
+    for _, tab in ipairs(self:GetBlizzTabs()) do
+        if tab and tab.SetAlpha then
+            if not tab.GetAlpha or tab:GetAlpha() < 0.99 then
+                tab:SetAlpha(1)
+            end
         end
     end
-    contentFrame:SetFrameLevel(math.max(baseLevel + 50, targetLevel))
+end
+
+local function SyncBottomTabLayering(self, ahFrame)
+    local nineLvl = (ahFrame and ahFrame.NineSlice and ahFrame.NineSlice.GetFrameLevel and ahFrame.NineSlice:GetFrameLevel()) or nil
+    local anchorTab = self:GetLastBlizzardTab()
+    local baseStrata = (anchorTab and anchorTab.GetFrameStrata and anchorTab:GetFrameStrata())
+        or (ahFrame and ahFrame.GetFrameStrata and ahFrame:GetFrameStrata())
+        or "MEDIUM"
+    local baseTabLvl = (anchorTab and anchorTab.GetFrameLevel and anchorTab:GetFrameLevel())
+        or ((ahFrame and ahFrame.GetFrameLevel and ahFrame:GetFrameLevel() or 1) + 1)
+    local safeTabLvl = nineLvl and math.min(baseTabLvl + 1, math.max(1, nineLvl - 4)) or (baseTabLvl + 1)
+    for _, btn in pairs(bottomTabs) do
+        if btn.SetFrameStrata then
+            btn:SetFrameStrata(baseStrata)
+        end
+        if btn.SetFrameLevel then
+            btn:SetFrameLevel(safeTabLvl)
+        end
+    end
+    return nineLvl
+end
+
+local function SyncBlizzTabProxies(self, nineLvl)
+    if not contentFrame or not AuctionHouseFrame then
+        return
+    end
+    local ahLeft = AuctionHouseFrame.GetLeft and AuctionHouseFrame:GetLeft() or nil
+    local ahBottom = AuctionHouseFrame.GetBottom and AuctionHouseFrame:GetBottom() or nil
+    local ahStrata = (AuctionHouseFrame.GetFrameStrata and AuctionHouseFrame:GetFrameStrata()) or "MEDIUM"
+    local tabs = self:GetBlizzTabs()
+
+    for idx, tab in ipairs(tabs) do
+        local proxy = blizzTabProxies[idx]
+        if AH.IsBlizzTabVisuallySelected(tab, AuctionHouseFrame) then
+            local tLeft = tab.GetLeft and tab:GetLeft() or nil
+            local tTop = tab.GetTop and tab:GetTop() or nil
+            local tWidth = (tab.GetWidth and tab:GetWidth()) or 88
+            local labelText = (tab.Text and tab.Text.GetText and tab.Text:GetText())
+                or (tab.GetText and tab:GetText())
+                or ""
+
+            if not proxy then
+                proxy = CreateNativeStyleBottomTab(contentFrame, labelText, tWidth, function()
+                    if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_TAB then
+                        pcall(PlaySound, SOUNDKIT.IG_CHARACTER_INFO_TAB)
+                    end
+                    self:HideOverlay()
+                end)
+                blizzTabProxies[idx] = proxy
+            end
+
+            local tHeight = (tab.GetHeight and tab:GetHeight()) or 32
+            if proxy.label then
+                proxy.label:SetText(labelText)
+            end
+            local hasNativeArt = AH.ApplyNativeInactiveTabArt(proxy, tab)
+            proxy:SetSize((tWidth and tWidth > 20) and tWidth or 88, hasNativeArt and math.max(26, tHeight) or 28)
+            proxy:ClearAllPoints()
+            if ahLeft and ahBottom and tLeft and tTop then
+                proxy:SetPoint("TOPLEFT", AuctionHouseFrame, "BOTTOMLEFT", tLeft - ahLeft, tTop - ahBottom)
+            else
+                proxy:SetPoint("TOPLEFT", AuctionHouseFrame, "BOTTOMLEFT", 16 + ((idx - 1) * 92), 2)
+            end
+
+            -- Keep proxy at the exact native tab strata & tucked strictly BELOW NineSlice's bottom gold border!
+            local tabStrata = (tab.GetFrameStrata and tab:GetFrameStrata()) or ahStrata
+            local tabLvl = (tab.GetFrameLevel and tab:GetFrameLevel()) or 2
+            local proxyLvl = nineLvl and math.min(tabLvl + 1, math.max(1, nineLvl - 3)) or (tabLvl + 1)
+            if proxy.SetFrameStrata then
+                proxy:SetFrameStrata(tabStrata)
+            end
+            if proxy.SetFrameLevel then
+                proxy:SetFrameLevel(proxyLvl)
+            end
+            proxy:Show()
+
+            -- Pure C++ Region:SetAlpha(0) hides the 35px golden glow lip without firing OnHide or writing any Lua key!
+            if tab.SetAlpha then
+                tab:SetAlpha(0)
+            end
+        else
+            if proxy then
+                proxy:Hide()
+            end
+            if tab.SetAlpha and (not tab.GetAlpha or tab:GetAlpha() < 0.99) then
+                tab:SetAlpha(1)
+            end
+        end
+    end
+end
+
+function AH:SyncOverlayChrome(tabKey)
+    if not contentFrame or not AuctionHouseFrame then
+        return
+    end
+    SetBlizzOverlaySilenced(true)
+
+    local blizzTabs = self:GetBlizzTabs()
+    local shellStrata, shellLevel, interactiveStrata, interactiveLevel, titleStrata, titleLevel =
+        AH.ComputeOverlayLayering(AuctionHouseFrame, blizzTabs)
+
+    -- Tier 1: Keep background shell strictly below PortraitContainer, NineSlice & CloseButton
+    if contentFrame.SetFrameStrata then
+        contentFrame:SetFrameStrata(shellStrata)
+    end
+    if contentFrame.SetFrameLevel then
+        contentFrame:SetFrameLevel(shellLevel)
+    end
+
+    -- Tier 2: Raise interactive views (y <= -60, clear of portrait/borders), header buttons & transparent mouse shields
+    -- strictly above 500-level Sell/Auctions widgets while preserving scrollbar (+12) & manual prompt (+15) offsets
+    if bodyMouseShield then
+        if bodyMouseShield.SetFrameStrata then
+            bodyMouseShield:SetFrameStrata(interactiveStrata)
+        end
+        if bodyMouseShield.SetFrameLevel then
+            bodyMouseShield:SetFrameLevel(math.max(shellLevel + 1, interactiveLevel - 1))
+        end
+        bodyMouseShield:Show()
+    end
+
+    for _, hdrBtn in ipairs({ headerScanBtn, headerQuickBtn, shopPopBtn }) do
+        if hdrBtn then
+            if hdrBtn.SetFrameStrata then
+                hdrBtn:SetFrameStrata(interactiveStrata)
+            end
+            if hdrBtn.SetFrameLevel then
+                hdrBtn:SetFrameLevel(interactiveLevel)
+            end
+        end
+    end
+
+    for _, view in pairs(self.views) do
+        AH.ApplyFrameTreeLayer(view, interactiveStrata, interactiveLevel)
+    end
+
+    if titleMaskFrame then
+        if titleMaskFrame.SetFrameStrata then
+            titleMaskFrame:SetFrameStrata(titleStrata)
+        end
+        if titleMaskFrame.SetFrameLevel then
+            titleMaskFrame:SetFrameLevel(titleLevel)
+        end
+        if titleMaskText then
+            titleMaskText:SetText(TAB_WINDOW_TITLES[tabKey or activeTab] or "WoW Goblin Helper")
+        end
+        titleMaskFrame:Show()
+    end
+
+    if footerMaskFrame then
+        local leftOff = 186
+        local mf = AuctionHouseFrame.MoneyFrameBorder or AuctionHouseFrame.MoneyFrameInset or AuctionHouseFrame.MoneyFrame
+        local ahLeft = AuctionHouseFrame.GetLeft and AuctionHouseFrame:GetLeft() or nil
+        local mfRight = (mf and mf.GetRight and mf:GetRight()) or nil
+        if ahLeft and mfRight and (mfRight - ahLeft) > 60 and (mfRight - ahLeft) < 400 then
+            leftOff = math.max(180, math.ceil((mfRight - ahLeft) + 6))
+        end
+        footerMaskFrame:ClearAllPoints()
+        footerMaskFrame:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMLEFT", leftOff, 5)
+        footerMaskFrame:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 5)
+        footerMaskFrame:SetHeight(21)
+        if footerMaskFrame.SetFrameStrata then
+            footerMaskFrame:SetFrameStrata(interactiveStrata)
+        end
+        if footerMaskFrame.SetFrameLevel then
+            footerMaskFrame:SetFrameLevel(interactiveLevel)
+        end
+        footerMaskFrame:Show()
+    end
+
+    local nineLvl = SyncBottomTabLayering(self, AuctionHouseFrame)
+    SyncBlizzTabProxies(self, nineLvl)
 end
 
 local function ClearNativeSearchFocus()
@@ -340,6 +561,7 @@ function AH:EnsureAttachedUI()
         end)
         tabCancel:SetPoint("LEFT", tabDeals, "RIGHT", 4, 0)
         bottomTabs.CANCEL = tabCancel
+        SyncBottomTabLayering(self, AuctionHouseFrame)
     end
 
     if not contentFrame then
@@ -384,6 +606,8 @@ function AH:HideOverlay()
         self:StopLiveQueue()
     end
     activeTab = nil
+    SetBlizzOverlaySilenced(false)
+    RestoreBlizzTabAlphas(self)
     if contentFrame then
         contentFrame:Hide()
     end
@@ -404,8 +628,8 @@ function AH:SelectTab(tabKey)
         self:StopLiveQueue()
     end
     activeTab = tabKey
-    SyncOverlayFrameLevel()
     contentFrame:Show()
+    self:SyncOverlayChrome(tabKey)
     self:UpdateShoppingBadge()
 
     for key, btn in pairs(bottomTabs) do
@@ -445,13 +669,14 @@ function AH:BuildContentFrame()
     contentFrame = CreateFrame("Frame", "WowGoblinHelperAHContent", AuctionHouseFrame)
     contentFrame:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 6, -24)
     contentFrame:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 30)
-    SyncOverlayFrameLevel()
     contentFrame:EnableMouse(true)
     if contentFrame.EnableMouseWheel then
         contentFrame:EnableMouseWheel(true)
         contentFrame:SetScript("OnMouseWheel", function() end)
     end
 
+    -- Single solid seamless dark fill — Blizzard's real NineSlice gold borders, PortraitContainer, and CloseButton
+    -- stay strictly above contentFrame while underlying Sell/Auctions panes are silenced via SetAlpha(0)!
     local bg = contentFrame:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
     bg:SetColorTexture(0.06, 0.05, 0.04, 1.0)
@@ -461,6 +686,27 @@ function AH:BuildContentFrame()
     bottomBorder:SetPoint("BOTTOMRIGHT", contentFrame, "BOTTOMRIGHT", 0, 0)
     bottomBorder:SetHeight(1)
     bottomBorder:SetColorTexture(0.45, 0.36, 0.20, 0.9)
+
+    -- 100% transparent title text holder (renders directly on Blizzard's real textured wood/bronze title bar with zero box!)
+    titleMaskFrame = CreateFrame("Frame", nil, contentFrame)
+    titleMaskFrame:SetPoint("TOP", AuctionHouseFrame, "TOP", 0, -5)
+    titleMaskFrame:SetSize(260, 17)
+    titleMaskText = titleMaskFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    titleMaskText:SetPoint("CENTER", titleMaskFrame, "CENTER", 0, 0)
+
+    -- 100% transparent body mouse shield below portrait/title-divider (y <= -60) so invisible alpha=0 500-level
+    -- Sell/Auctions buttons never intercept mouse clicks even though contentFrame stays below PortraitContainer!
+    bodyMouseShield = CreateFrame("Frame", nil, contentFrame)
+    bodyMouseShield:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 7, -60)
+    bodyMouseShield:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -7, 30)
+    bodyMouseShield:EnableMouse(true)
+
+    -- 100% transparent right-footer mouse blocker (blocks clicks on alpha=0 "Cancel Auction" while keeping Blizzard's stone footer intact!)
+    footerMaskFrame = CreateFrame("Frame", nil, contentFrame)
+    footerMaskFrame:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMLEFT", 186, 5)
+    footerMaskFrame:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -6, 5)
+    footerMaskFrame:SetHeight(21)
+    footerMaskFrame:EnableMouse(true)
 
     contentFrame:Hide()
 
@@ -475,6 +721,7 @@ function AH:BuildContentFrame()
         end
     end)
     scanBtn:SetPoint("TOPRIGHT", -10, -7)
+    headerScanBtn = scanBtn
 
     local quickScanBtn = WGH.Widgets.CreateButton(contentFrame, "Quick Scan (Mats)", 132, 22, function()
         local pricing = WGH:GetModule("Pricing")
@@ -483,6 +730,7 @@ function AH:BuildContentFrame()
         end
     end)
     quickScanBtn:SetPoint("RIGHT", scanBtn, "LEFT", -6, 0)
+    headerQuickBtn = quickScanBtn
 
     shopPopBtn = WGH.Widgets.CreateButton(contentFrame, "Shopping List", 126, 22, function()
         local pop = WGH:GetModule("ShoppingPopout")
