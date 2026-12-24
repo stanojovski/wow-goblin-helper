@@ -323,6 +323,22 @@ function Widgets.CreateDropdown(parent, width, itemsOrFn, getValue, onSelect)
         menu:Show()
     end)
 
+    function btn:SetDropdownEnabled(enabled)
+        local isOn = (enabled ~= false)
+        if not isOn and dropdownMenu and dropdownMenu.ownerBtn == self then
+            CloseActiveDropdown()
+        end
+        if isOn then
+            self:Enable()
+            hl:Show()
+            self:SetAlpha(1.0)
+        else
+            self:Disable()
+            hl:Hide()
+            self:SetAlpha(0.45)
+        end
+    end
+
     btn:RefreshText()
     return btn
 end

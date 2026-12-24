@@ -4,7 +4,7 @@ local WGH = ns.WGH
 local MinimapButton = WGH:RegisterModule("MinimapButton", {})
 
 local LDB_NAME = "WowGoblinHelper"
-local ICON_TEXTURE = "Interface\\Icons\\INV_Misc_Coin_02"
+local ICON_TEXTURE = WGH.MEDIA_MINIMAP_ICON or "Interface\\AddOns\\WowGoblinHelper\\Media\\MinimapIcon"
 
 local button = nil
 local isDragging = false
@@ -132,6 +132,7 @@ local function TrySetupLibDBIcon()
             label = "WoW Goblin Helper",
             text = "WoW Goblin Helper",
             icon = ICON_TEXTURE,
+            iconCoords = { 0, 1, 0, 1 },
             OnClick = function(_, mouseBtn)
                 MinimapButton.HandleClick(mouseBtn)
             end,
@@ -266,10 +267,10 @@ function MinimapButton:BuildStandaloneButton()
     bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
 
     local icon = button:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(18, 18)
+    icon:SetSize(20, 20)
     icon:SetPoint("CENTER", 0, 0)
     icon:SetTexture(ICON_TEXTURE)
-    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    icon:SetTexCoord(0, 1, 0, 1)
     button.icon = icon
 
     local border = button:CreateTexture(nil, "OVERLAY")

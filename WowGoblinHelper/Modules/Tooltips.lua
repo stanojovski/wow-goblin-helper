@@ -428,7 +428,33 @@ function Tooltips:ShouldShowDisenchantLine(cfg, deVal, bindType, isSoulbound, ha
     return true
 end
 
-local function PopulateTooltipLines(self, itemID, itemLink, stackCount, shiftHeld, cfg, pricing, isSoulbound, quality, ilvl, equipLoc, vendorPrice, classID, subclassID, bindType, isGameTooltip)
+local function ResolveBagCleanupCandidateFromGUID(itemGUID)
+    local bc = WGH:GetModule("BagCleanup")
+    if not (bc and itemGUID and bc.IsGeneralBagsFull and bc:IsGeneralBagsFull()) then
+        return nil
+    end
+    if not (C_Item and C_Item.GetItemLocation) then
+        return nil
+    end
+    local okLoc, loc = pcall(C_Item.GetItemLocation, itemGUID)
+    if not okLoc or not loc then
+        return nil
+    end
+    local b, s = loc.bagID, loc.slotIndex
+    if (b == nil or s == nil) and type(loc.GetBagAndSlot) == "function" then
+        local okBS, gb, gs = pcall(loc.GetBagAndSlot, loc)
+        if okBS then
+            b, s = gb, gs
+        end
+    end
+    if type(b) == "number" and type(s) == "number"
+        and not (issecretvalue and (issecretvalue(b) or issecretvalue(s))) then
+        return bc:GetCandidateBySlot(b, s)
+    end
+    return nil
+end
+
+local function PopulateTooltipLines(self, itemID, itemLink, stackCount, shiftHeld, cfg, pricing, isSoulbound, quality, ilvl, equipLoc, vendorPrice, classID, subclassID, bindType, isGameTooltip, cleanupCandidate)
     local showStack = (cfg.showStackPrices ~= false) and shiftHeld and stackCount > 1
     local mult = showStack and stackCount or 1
 
@@ -552,6 +578,16 @@ local function PopulateTooltipLines(self, itemID, itemLink, stackCount, shiftHel
         end
     end
 
+    if cleanupCandidate and cleanupCandidate.rank then
+        local rankTag = (cleanupCandidate.rank == 1)
+            and "|cffff5533#1 Cheapest Slot|r"
+            or ("|cffffcc44#" .. tostring(cleanupCandidate.rank) .. " Cleanup Slot|r")
+        addLine(
+            "|cffff7744Bag Cleanup|r",
+            string.format("%s |cffaaaaaa(%s stack)|r", rankTag, WGH.Utils.FormatMoney(cleanupCandidate.stackWorth or 0))
+        )
+    end
+
     if lineCount == 0 then
         return 0, nil
     end
@@ -612,7 +648,7 @@ function Tooltips:OnModifierChanged(_, key)
     local shiftHeld = IsShiftKeyDown and IsShiftKeyDown() or false
     local newCount, newHeader = PopulateTooltipLines(
         self, st.itemID, st.itemLink, st.stackCount, shiftHeld, cfg, pricing, st.isSoulbound,
-        st.quality, st.ilvl, st.equipLoc, st.vendorPrice, st.classID, st.subclassID, st.bindType, true
+        st.quality, st.ilvl, st.equipLoc, st.vendorPrice, st.classID, st.subclassID, st.bindType, true, st.cleanupCandidate
     )
     if newCount ~= st.lineCount or not newHeader then
         return
@@ -661,10 +697,11 @@ function Tooltips:OnItemTooltip(tooltip, itemID, itemLink, itemGUID)
     local stackCount = isStackable and GetHoveredStackCount(tooltip, itemID, maxStack, itemGUID) or 1
     local shiftHeld = IsShiftKeyDown and IsShiftKeyDown() or false
     local isSoulbound = (cfg.showSellAdvice or cfg.showDisenchantValue) and IsTooltipSoulbound(tooltip, bindType) or false
+    local cleanupCandidate = isGameTooltip and ResolveBagCleanupCandidateFromGUID(itemGUID) or nil
 
     local lineCount, headerText, canShowDE, deVal = PopulateTooltipLines(
         self, itemID, itemLink, stackCount, shiftHeld, cfg, pricing, isSoulbound,
-        quality, ilvl, equipLoc, vendorPrice, classID, subclassID, bindType, isGameTooltip
+        quality, ilvl, equipLoc, vendorPrice, classID, subclassID, bindType, isGameTooltip, cleanupCandidate
     )
     if lineCount == 0 or not headerText then
         return
@@ -702,6 +739,7 @@ function Tooltips:OnItemTooltip(tooltip, itemID, itemLink, itemGUID)
                 lineCount = lineCount,
                 deBreakdown = deBreakdown,
                 deVal = deVal,
+                cleanupCandidate = cleanupCandidate,
             })
             if deBreakdown and shiftHeld then
                 ShowDECard(deBreakdown, deVal)

@@ -2,7 +2,7 @@
 ## Title: WoW Goblin Helper |cff88ff88[Dev Tests]|r
 ## Notes: Developer self-test suite (/wgh test) for WoW Goblin Helper. Not required for normal play.
 ## Author: shadowQQ
-## Version: 2.9.1
+## Version: 2.10.0
 ## Dependencies: WowGoblinHelper
 ## SavedVariables: WowGoblinHelperTestsDB
 
@@ -11,3 +11,4 @@ test_pricing_deals.lua
 test_crafting_merchant.lua
 test_ledger_ui.lua
 test_farming.lua
+test_bag_cleanup.lua

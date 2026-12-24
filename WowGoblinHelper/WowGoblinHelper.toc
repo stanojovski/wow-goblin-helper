@@ -2,8 +2,8 @@
 ## Title: WoW Goblin Helper
 ## Notes: Gold-making helper for World of Warcraft: Forever (AH pricing, crafting profits, arbitrage, vendor helper, alt inventory, personal ledger, net worth graph & Gold/Hr farming tracker).
 ## Author: shadowQQ
-## Version: 2.9.1
-## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## Version: 2.10.0
+## IconTexture: Interface\AddOns\WowGoblinHelper\Media\Logo
 ## SavedVariables: WowGoblinHelperDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
@@ -34,6 +34,7 @@ Modules/Tooltips.lua
 Modules/Farming.lua
 Modules/VersionCheck.lua
 Modules/MarketCatalog.lua
+Modules/BagCleanup.lua
 UI/Widgets.lua
 UI/WidgetsScrollList.lua
 UI/AuctionHouse.lua
@@ -51,5 +52,6 @@ UI/DashboardGraph.lua
 UI/MarketCatalogView.lua
 UI/MarketCatalogDetail.lua
 UI/FarmingOverlay.lua
+UI/BagCleanupOverlay.lua
 UI/MinimapButton.lua
 UI/Options.lua

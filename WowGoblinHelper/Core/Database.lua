@@ -32,6 +32,13 @@ local DEFAULT_SETTINGS = {
         VersionCheck = true,
         MarketCatalog = true,
         MarketCatalogView = true,
+        BagCleanup = true,
+        BagCleanupOverlay = true,
+    },
+    bagCleanup = {
+        enabled = true,               -- opt-out: highlight <= 10 lowest-value slots when normal bags hit 0 free slots
+        maxStackCopper = 10000,       -- default 1g upper barrier per stack (0 = No Limit)
+        includeUncommon = false,      -- exclude Green (Uncommon) items by default for maximum safety
     },
     farming = {
         soundEnabled = true,
@@ -348,6 +355,7 @@ function Database:Init()
     end
     db.detectedMasterChefByChar = type(db.detectedMasterChefByChar) == "table" and db.detectedMasterChefByChar or {}
     db.itemNames = type(db.itemNames) == "table" and db.itemNames or {}
+    db.protectedItems = type(db.protectedItems) == "table" and db.protectedItems or {}
     if type(db.latestKnownVersion) ~= "string" then
         db.latestKnownVersion = nil
     end

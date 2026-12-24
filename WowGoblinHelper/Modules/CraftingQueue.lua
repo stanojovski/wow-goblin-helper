@@ -96,6 +96,10 @@ function CraftingQueue:NotifyShoppingChanged()
     if merch and merch.RefreshIfShown then
         merch:RefreshIfShown()
     end
+    local bc = WGH:GetModule("BagCleanup")
+    if bc and bc.MarkCandidatesDirty then
+        bc:MarkCandidatesDirty()
+    end
 end
 
 function CraftingQueue:GetQueueTable()

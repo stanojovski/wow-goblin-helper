@@ -5,7 +5,9 @@ ns.WGH = WGH
 _G.WowGoblinHelper = WGH
 
 WGH.name = ADDON_NAME
-WGH.version = "2.9.1"
+WGH.version = "2.10.0"
+WGH.MEDIA_LOGO = "Interface\\AddOns\\WowGoblinHelper\\Media\\Logo"
+WGH.MEDIA_MINIMAP_ICON = "Interface\\AddOns\\WowGoblinHelper\\Media\\MinimapIcon"
 WGH.modules = {}
 WGH.moduleOrder = {}
 WGH.slashHandlers = {}

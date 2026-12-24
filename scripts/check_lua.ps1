@@ -290,6 +290,26 @@ Check-ModuleMethods @((Join-Path $addonDir 'UI\MarketCatalogView.lua'), (Join-Pa
 Check-ModuleMethods @((Join-Path $addonDir 'UI\FarmingOverlay.lua')) @('FarmingOverlay') 'FarmingOverlay|FarmUI|farmUI' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\MinimapButton.lua')) @('MinimapButton') 'MinimapButton|MiniBtn|mb' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\Merchant.lua')) @('Merchant') 'Merchant|Merch|merch' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\BagCleanup.lua')) @('BagCleanup') 'BagCleanup|bc' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\BagCleanupOverlay.lua')) @('BagCleanupOverlay') 'BagCleanupOverlay|bco' @()
+
+# Verify test addon ns.* member calls against run_tests.lua definitions
+$testNsDefs = @{ 'WGH' = $true; 'TestSuites' = $true }
+Select-String -Path (Join-Path $testAddonDir 'run_tests.lua') -Pattern '(?:function\s+ns[:\.](\w+)|ns\.(\w+)\s*=)' | ForEach-Object {
+    $n = if ($_.Matches[0].Groups[1].Value) { $_.Matches[0].Groups[1].Value } else { $_.Matches[0].Groups[2].Value }
+    $testNsDefs[$n] = $true
+}
+foreach ($tf in $testFiles) {
+    $linesNoComment = Get-Content $tf | ForEach-Object { $_ -replace '--.*$', '' }
+    for ($idx = 0; $idx -lt $linesNoComment.Count; $idx++) {
+        foreach ($m in [regex]::Matches($linesNoComment[$idx], '\bns[:\.](\w+)')) {
+            $fn = $m.Groups[1].Value
+            if (-not $testNsDefs.ContainsKey($fn)) {
+                $errors += "UNDEFINED_TEST_NS_MEMBER ns.${fn} in $(Split-Path $tf -Leaf):$($idx + 1)"
+            }
+        }
+    }
+}
 
 Write-Output "Version=v$tocVer, Files=$($files.Count) (Prod=$($prodFiles.Count), Tests=$($testFiles.Count)), MaxFile=$maxFileName ($maxFileLines lines), TotalLines=$totalLines, NPC_Items=$($reagentSet.Count), Asserts=$totalAsserts, Errors=$($errors.Count)"
 if ($errors.Count -gt 0) {

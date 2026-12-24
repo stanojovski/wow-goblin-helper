@@ -96,6 +96,98 @@ function Compat.GetBankContainerIDs()
     return cachedBankContainerIDs
 end
 
+function Compat.IsReagentBagID(bagID, bagIndexEnum)
+    if type(bagID) ~= "number" then
+        return false
+    end
+    local bi = type(bagIndexEnum) == "table" and bagIndexEnum or (Enum and Enum.BagIndex) or nil
+    return (bi and type(bi.ReagentBag) == "number" and bagID == bi.ReagentBag) or false
+end
+
+-- Returns: freeSlots (number), bagFamily (0 = general-purpose bag; non-zero = Herb/Soul/Enchanting/Ammo/Reagent specialty bag)
+function Compat.GetContainerFreeSlotsAndFamily(bagID)
+    if Compat.IsReagentBagID(bagID) then
+        return 0, -1
+    end
+    if C_Container and C_Container.GetContainerNumFreeSlots then
+        local free, family = C_Container.GetContainerNumFreeSlots(bagID)
+        return free or 0, family or 0
+    elseif GetContainerNumFreeSlots then
+        local free, family = GetContainerNumFreeSlots(bagID)
+        return free or 0, family or 0
+    end
+    return 0, 0
+end
+
+-- Returns: itemID, stackCount, itemLink, isLocked, isBound, hasNoValue, quality
+function Compat.GetContainerSlotDetails(bagID, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bagID, slot)
+        if not info or not info.itemID then
+            return nil
+        end
+        return info.itemID, info.stackCount or 1, info.hyperlink, info.isLocked == true, info.isBound == true, info.hasNoValue == true, info.quality
+    elseif GetContainerItemInfo then
+        local _, count, locked, quality, _, _, link, _, noValue, itemID = GetContainerItemInfo(bagID, slot)
+        if not itemID then
+            return nil
+        end
+        return itemID, count or 1, link, locked == true, false, noValue == true, quality
+    end
+    return nil
+end
+
+function Compat.BuildEquipmentSetItemMap(outMap)
+    local map = WGH.Utils.Wipe(outMap or {})
+    if C_EquipmentSet and C_EquipmentSet.GetEquipmentSetIDs and C_EquipmentSet.GetItemIDs then
+        local okSets, setIDs = pcall(C_EquipmentSet.GetEquipmentSetIDs)
+        if okSets and type(setIDs) == "table" then
+            for _, setID in ipairs(setIDs) do
+                local okItems, itemMap = pcall(C_EquipmentSet.GetItemIDs, setID)
+                if okItems and type(itemMap) == "table" then
+                    for _, id in pairs(itemMap) do
+                        if type(id) == "number" and id > 0 then
+                            map[id] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return map
+end
+
+function Compat.IsContainerSlotInEquipmentSet(bagID, slot, itemID, equipSetMap)
+    if itemID and equipSetMap and equipSetMap[itemID] then
+        return true
+    end
+    if C_Container and C_Container.GetContainerItemEquipmentSetInfo then
+        local ok, inSet = pcall(C_Container.GetContainerItemEquipmentSetInfo, bagID, slot)
+        if ok and not (issecretvalue and issecretvalue(inSet)) and inSet == true then
+            return true
+        end
+    end
+    return false
+end
+
+function Compat.HasItemOnUseSpell(itemID)
+    if not itemID then
+        return false
+    end
+    local fn = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+    if not fn then
+        return false
+    end
+    local ok, spellName, spellID = pcall(fn, itemID)
+    if not ok then
+        return false
+    end
+    if issecretvalue and ((spellName ~= nil and issecretvalue(spellName)) or (spellID ~= nil and issecretvalue(spellID))) then
+        return false
+    end
+    return spellName ~= nil or spellID ~= nil
+end
+
 --------------------------------------------------------------------------------
 -- WOW: FOREVER LEGACY TREE PERKS — "BARTERING" (0/2) & "MASTER CHEF" (0/5)
 --------------------------------------------------------------------------------
