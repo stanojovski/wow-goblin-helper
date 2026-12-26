@@ -96,14 +96,12 @@ end
 --      rejecting party `LOOT_ITEM` ("%s receives loot:"), `LOOT_ROLL_*` ("You won:", "Need", "Greed"), and `LOOT_ITEM_CREATED_SELF`.
 -- Returns: itemID, itemLink, qty, isPushed
 function Farming.ParseSelfLootMessage(text, senderGUID, myGUID, allowPushed)
-    if type(text) ~= "string" or text == "" then
+    local isSecFn = (WGH.Compat and WGH.Compat.IsSecretValue) or issecretvalue
+    if (isSecFn and isSecFn(text)) or type(text) ~= "string" or text == "" then
         return nil
     end
-    if issecretvalue and issecretvalue(text) then
-        return nil
-    end
-    if type(senderGUID) == "string" and not (issecretvalue and issecretvalue(senderGUID))
-        and type(myGUID) == "string" and not (issecretvalue and issecretvalue(myGUID))
+    if not (isSecFn and isSecFn(senderGUID)) and type(senderGUID) == "string"
+        and not (isSecFn and isSecFn(myGUID)) and type(myGUID) == "string"
         and senderGUID:find("^Player%-") and myGUID:find("^Player%-")
         and senderGUID ~= myGUID then
         return nil
@@ -153,7 +151,9 @@ end
 
 -- Parses personal coin looted (solo or personal party/raid split), stripping any parenthetical guild-bank bonus text first
 function Farming.ParseSelfMoneyMessage(text)
-    if type(text) ~= "string" or text == "" or (issecretvalue and issecretvalue(text)) then
+    local isSec = (WGH.Compat and WGH.Compat.IsSecretValue and WGH.Compat.IsSecretValue(text))
+        or (issecretvalue and issecretvalue(text))
+    if isSec or type(text) ~= "string" or text == "" then
         return 0
     end
     local clean = text:gsub("%b()", ""):match("^%s*(.-)%s*$") or ""
@@ -224,6 +224,10 @@ end
 local function NotifyUI()
     if uiCallback then
         uiCallback()
+    end
+    local hub = WGH:GetModule("GoblinHub")
+    if hub and hub.RefreshFarmingTabIfShown then
+        hub:RefreshFarmingTabIfShown()
     end
 end
 
@@ -333,10 +337,16 @@ end
 function Farming:StartSession(nowTs)
     nowTs = nowTs or time()
     local sess = self:GetSession()
+    local fh = WGH:GetModule("FarmingHistory")
+    if fh and fh.ArchiveSessionIfEligible and sess.state ~= "IDLE" then
+        fh:ArchiveSessionIfEligible(sess, nil, nowTs)
+    end
     sess.state = "RUNNING"
     sess.accumulatedSec = 0
     sess.startedAt = nowTs
     sess.lastActivityAt = nowTs
+    sess.zone = (GetZoneText and GetZoneText()) or nil
+    sess.archivedId = nil
     sess.itemCopper = 0
     sess.rawCopper = 0
     sess.lootClicks = 0
@@ -394,6 +404,34 @@ function Farming:StopSession(nowTs)
     -- If nothing was recorded at all, return straight to IDLE; otherwise freeze final summary in STOPPED
     local hasData = (sess.accumulatedSec > 0) or ((sess.itemCopper or 0) > 0) or ((sess.rawCopper or 0) > 0) or (#sess.feed > 0)
     sess.state = hasData and "STOPPED" or "IDLE"
+    local fh = WGH:GetModule("FarmingHistory")
+    if fh and fh.ArchiveSessionIfEligible then
+        fh:ArchiveSessionIfEligible(sess, nil, nowTs)
+    end
+    self:SyncRuntimeEvents()
+    NotifyUI()
+end
+
+function Farming:ResetSession(nowTs)
+    nowTs = nowTs or time()
+    local sess = self:GetSession()
+    local fh = WGH:GetModule("FarmingHistory")
+    if fh and fh.ArchiveSessionIfEligible and sess.state ~= "IDLE" then
+        fh:ArchiveSessionIfEligible(sess, nil, nowTs)
+    end
+    sess.state = "IDLE"
+    sess.accumulatedSec = 0
+    sess.startedAt = nil
+    sess.lastActivityAt = nil
+    sess.zone = nil
+    sess.archivedId = nil
+    sess.itemCopper = 0
+    sess.rawCopper = 0
+    sess.lootClicks = 0
+    sess.bestDrop = nil
+    WGH.Utils.Wipe(sess.feed)
+    WGH.Utils.Wipe(pendingUncached)
+    pendingSoundCopper = 0
     self:SyncRuntimeEvents()
     NotifyUI()
 end
@@ -443,6 +481,12 @@ function Farming:RecordLootedItem(itemID, itemLink, qty, nowTs, silentSound)
     qty = (qty and qty > 0) and qty or 1
     nowTs = nowTs or time()
     sess.lastActivityAt = nowTs
+    if GetZoneText then
+        local z = GetZoneText()
+        if type(z) == "string" and z ~= "" then
+            sess.zone = z
+        end
+    end
 
     local tooltips = WGH:GetModule("Tooltips")
     if not tooltips or not tooltips.EvaluateItemWorth then
@@ -811,7 +855,7 @@ function Farming:OnTradeClosed()
 end
 
 function Farming:OnUIInfoMessage(_, _, msg)
-    if type(msg) ~= "string" or (issecretvalue and issecretvalue(msg)) then
+    if (issecretvalue and issecretvalue(msg)) or type(msg) ~= "string" then
         return
     end
     local completeMsg = (type(ERR_TRADE_COMPLETE) == "string" and ERR_TRADE_COMPLETE ~= "") and ERR_TRADE_COMPLETE or "Trade complete."

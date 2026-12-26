@@ -110,13 +110,22 @@ function Ledger:CompactNetWorthSeries(series, refNow)
     end
 end
 
-function Ledger:RecordNetWorthPoint(netWorthMap, charKey, gold, total, timestamp, force)
+function Ledger:EstimateStoredStockValue(charKey)
+    local wh = WGH:GetModule("Warehouse")
+    if wh and wh.EstimateStoredStockValue then
+        return wh:EstimateStoredStockValue(charKey)
+    end
+    return 0
+end
+
+function Ledger:RecordNetWorthPoint(netWorthMap, charKey, gold, total, timestamp, force, assets)
     if not netWorthMap or not charKey then
         return
     end
     timestamp = timestamp or time()
     gold = gold or 0
     total = total or gold
+    assets = (type(assets) == "number" and assets >= total) and assets or total
 
     netWorthMap[charKey] = netWorthMap[charKey] or {}
     local series = netWorthMap[charKey]
@@ -126,17 +135,24 @@ function Ledger:RecordNetWorthPoint(netWorthMap, charKey, gold, total, timestamp
         local elapsed = timestamp - (last.ts or 0)
         local diffGold = math.abs(gold - (last.gold or 0))
         local diffTotal = math.abs(total - (last.total or 0))
-        local maxDiff = math.max(diffGold, diffTotal)
+        local lastAssets = last.assets or last.total or last.gold or 0
+        local diffAssets = math.abs(assets - lastAssets)
+        local maxDiff = math.max(diffGold, diffTotal, diffAssets)
         if not force and elapsed < 300 and maxDiff < 100 then
             return
         end
         -- Insert pre-jump carry-forward anchor after >= 15m idle so offline/idle stretches stay flat instead of diagonal ramps!
         if elapsed >= IDLE_STEP_GAP_SEC and maxDiff >= 100 and (timestamp - 1) > (last.ts or 0) then
-            series[#series + 1] = { ts = timestamp - 1, gold = last.gold, total = last.total }
+            series[#series + 1] = {
+                ts = timestamp - 1,
+                gold = last.gold,
+                total = last.total,
+                assets = last.assets or last.total,
+            }
         end
     end
 
-    series[#series + 1] = { ts = timestamp, gold = gold, total = total }
+    series[#series + 1] = { ts = timestamp, gold = gold, total = total, assets = assets }
     if #series > NETWORTH_COMPACT_TRIGGER then
         self:CompactNetWorthSeries(series, timestamp)
     end
@@ -153,9 +169,15 @@ function Ledger:RecordNetWorthSnapshot(force, explicitTs)
     local charKey = WGH.Compat.GetCharacterKey()
     local gold = GetMoney() or 0
     local ahVal = self:EstimateActiveAHValue(charKey)
-    self:RecordNetWorthPoint(rootDB.netWorth, charKey, gold, gold + ahVal, explicitTs or time(), force)
+    local stockVal = self:EstimateStoredStockValue(charKey)
+    local total = gold + ahVal
+    self:RecordNetWorthPoint(rootDB.netWorth, charKey, gold, total, explicitTs or time(), force, total + stockVal)
     local dash = WGH:GetModule("Dashboard")
     if dash and dash.NotifyDataChanged then
         dash:NotifyDataChanged()
+    end
+    local hub = WGH:GetModule("GoblinHub")
+    if hub and hub.RefreshSummaryIfShown then
+        hub:RefreshSummaryIfShown()
     end
 end

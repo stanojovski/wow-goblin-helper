@@ -156,6 +156,18 @@ function Dashboard.ComputeXAxisTicks(minT, maxT, days, plotLeft, plotWidth)
     return ticks
 end
 
+function Dashboard.ExtractPointValue(pt, mode)
+    if not pt then
+        return 0
+    end
+    if mode == "ASSETS" then
+        return pt.assets or pt.total or pt.gold or 0
+    elseif mode == true or mode == "TOTAL" then
+        return pt.total or pt.gold or 0
+    end
+    return pt.gold or 0
+end
+
 -- Merges sub-pixel bursts while keeping idle-gap step corners crisp, coalescing flat horizontal runs into 1 segment
 function Dashboard.BuildSmoothCurvePixels(series, useTotal, minT, spanT, minV, spanV, plotLeft, plotBottom, plotWidth, plotHeight, outX, outY)
     outX = WGH.Utils.Wipe(outX or {})
@@ -165,7 +177,7 @@ function Dashboard.BuildSmoothCurvePixels(series, useTotal, minT, spanT, minV, s
 
     local prevTs, prevVal = nil, nil
     for _, pt in ipairs(series) do
-        local v = useTotal and (pt.total or pt.gold or 0) or (pt.gold or 0)
+        local v = Dashboard.ExtractPointValue(pt, useTotal)
         local ts = pt.ts or minT
         -- Insert virtual flat carry-forward anchor before any jump following a >= 30m idle/offline stretch
         if prevTs and (ts - prevTs) >= VIRTUAL_IDLE_GAP_SEC and math.abs(v - prevVal) >= 100 then
@@ -387,14 +399,16 @@ function Dashboard.SampleHoverAtPixelX(hoverX, series, curveX, curveY, useTotal,
     local refPt = snapPt or carryPt
     local ptGold = refPt and (refPt.gold or 0) or 0
     local ptTotal = refPt and (refPt.total or ptGold) or ptGold
-    local ptPrimary = useTotal and ptTotal or ptGold
+    local ptAssets = refPt and (refPt.assets or ptTotal) or ptTotal
+    local ptPrimary = Dashboard.ExtractPointValue(refPt, useTotal)
     local ptExpectedY = plotBottom + ((ptPrimary - minV) / spanV) * plotHeight
 
-    local dispGold, dispTotal, dispTs
+    local dispGold, dispTotal, dispAssets, dispTs
     if snapPt then
         dispTs = snapPt.ts or hoverTs
         dispGold = ptGold
         dispTotal = ptTotal
+        dispAssets = ptAssets
         hoverX = (#series == 1) and (plotLeft + plotWidth * 0.5)
             or (plotLeft + math.max(0, math.min(1, (dispTs - minT) / spanT)) * plotWidth)
         curveYAtX = ptExpectedY
@@ -403,18 +417,33 @@ function Dashboard.SampleHoverAtPixelX(hoverX, series, curveX, curveY, useTotal,
         dispTs = hoverTs
         dispGold = ptGold
         dispTotal = ptTotal
+        dispAssets = ptAssets
     else
         -- Smooth ramp between close points: match displayed value to exact curve height
         dispTs = hoverTs
         local interpVal = WGH.Utils.Round(minV + ((curveYAtX - plotBottom) / plotHeight) * spanV)
         local ahDiff = math.max(0, ptTotal - ptGold)
-        if useTotal then
+        local stockDiff = math.max(0, ptAssets - ptTotal)
+        if useTotal == "ASSETS" then
+            dispAssets = interpVal
+            dispTotal = math.max(0, interpVal - stockDiff)
+            dispGold = math.max(0, dispTotal - ahDiff)
+        elseif useTotal == true or useTotal == "TOTAL" then
             dispTotal = interpVal
             dispGold = math.max(0, interpVal - ahDiff)
+            dispAssets = dispTotal + stockDiff
         else
             dispGold = interpVal
             dispTotal = interpVal + ahDiff
+            dispAssets = dispTotal + stockDiff
         end
+    end
+
+    local outPrimary = dispGold
+    if useTotal == "ASSETS" then
+        outPrimary = dispAssets
+    elseif useTotal == true or useTotal == "TOTAL" then
+        outPrimary = dispTotal
     end
 
     return {
@@ -423,6 +452,7 @@ function Dashboard.SampleHoverAtPixelX(hoverX, series, curveX, curveY, useTotal,
         ts = dispTs,
         gold = dispGold,
         total = dispTotal,
-        primary = useTotal and dispTotal or dispGold,
+        assets = dispAssets,
+        primary = outPrimary,
     }
 end

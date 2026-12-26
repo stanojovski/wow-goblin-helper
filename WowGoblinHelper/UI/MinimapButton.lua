@@ -36,25 +36,15 @@ function MinimapButton.HandleClick(mouseBtn)
         if opts then
             opts:Open()
         end
-    elseif mouseBtn == "MiddleButton" then
+    elseif mouseBtn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
         local farmUI = WGH:GetModule("FarmingOverlay")
         if farmUI and farmUI.Toggle then
             farmUI:Toggle()
         end
-    elseif mouseBtn == "LeftButton" and IsAltKeyDown and IsAltKeyDown() then
-        local pop = WGH:GetModule("ShoppingPopout")
-        if pop and pop.Toggle then
-            pop:Toggle()
-        end
-    elseif mouseBtn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
-        local catView = WGH:GetModule("MarketCatalogView")
-        if catView and catView.TogglePanel then
-            catView:TogglePanel()
-        end
-    else
-        local dash = WGH:GetModule("Dashboard")
-        if dash then
-            dash:TogglePanel()
+    elseif mouseBtn == "LeftButton" then
+        local hub = WGH:GetModule("GoblinHub")
+        if hub and hub.Toggle then
+            hub:Toggle()
         end
     end
 end
@@ -69,6 +59,13 @@ function MinimapButton.PopulateTooltip(tooltip)
     local cq = WGH:GetModule("CraftingQueue")
     if GetMoney and tooltip.AddDoubleLine then
         tooltip:AddDoubleLine("Current Gold:", WGH.Utils.FormatMoney(GetMoney()), 0.85, 0.85, 0.85, 1, 1, 1)
+    end
+    local hub = WGH:GetModule("GoblinHub")
+    if hub and hub.ComputeEmpireNumbers and tooltip.AddDoubleLine then
+        local nums = hub:ComputeEmpireNumbers()
+        if nums and nums.empireTotal > 0 then
+            tooltip:AddDoubleLine("Empire Net Worth:", WGH.Utils.FormatMoney(nums.empireTotal), 0.90, 0.82, 0.55, 1, 1, 1)
+        end
     end
     if ledger and tooltip.AddDoubleLine then
         local d1 = ledger:GetPeriodSummary(1)
@@ -103,10 +100,8 @@ function MinimapButton.PopulateTooltip(tooltip)
         end
     end
     tooltip:AddLine(" ")
-    tooltip:AddLine("|cff44ff44Left-Click:|r Open Ledger & Net Worth", 0.8, 0.8, 0.8)
-    tooltip:AddLine("|cff44ff44Shift-Left-Click:|r Open Market Catalog", 0.8, 0.8, 0.8)
-    tooltip:AddLine("|cff44ff44Alt-Left-Click:|r Open Shopping List", 0.8, 0.8, 0.8)
-    tooltip:AddLine("|cff44ff44Middle-Click:|r Toggle Gold/Hr Overlay", 0.8, 0.8, 0.8)
+    tooltip:AddLine("|cff44ff44Left-Click:|r Open Goblin Hub", 0.8, 0.8, 0.8)
+    tooltip:AddLine("|cff44ff44Shift-Left-Click:|r Toggle Gold/Hr Overlay", 0.8, 0.8, 0.8)
     tooltip:AddLine("|cff44ff44Right-Click:|r Open Options", 0.8, 0.8, 0.8)
     tooltip:AddLine("|cffaaaaaaDrag to move around minimap|r", 0.6, 0.6, 0.6)
 end
@@ -257,7 +252,7 @@ function MinimapButton:BuildStandaloneButton()
     button:SetSize(31, 31)
     button:SetFrameStrata("MEDIUM")
     button:SetFrameLevel(8)
-    button:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     button:RegisterForDrag("LeftButton")
     button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
 

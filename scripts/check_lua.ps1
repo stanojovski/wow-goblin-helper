@@ -290,8 +290,16 @@ Check-ModuleMethods @((Join-Path $addonDir 'UI\MarketCatalogView.lua'), (Join-Pa
 Check-ModuleMethods @((Join-Path $addonDir 'UI\FarmingOverlay.lua')) @('FarmingOverlay') 'FarmingOverlay|FarmUI|farmUI' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\MinimapButton.lua')) @('MinimapButton') 'MinimapButton|MiniBtn|mb' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\Merchant.lua')) @('Merchant') 'Merchant|Merch|merch' @()
-Check-ModuleMethods @((Join-Path $addonDir 'Modules\BagCleanup.lua')) @('BagCleanup') 'BagCleanup|bc' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\BagCleanup.lua'), (Join-Path $addonDir 'Modules\BagCleanupBlocklist.lua')) @('BagCleanup') 'BagCleanup|bc' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\BagCleanupOverlay.lua')) @('BagCleanupOverlay') 'BagCleanupOverlay|bco' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\Warehouse.lua')) @('Warehouse') 'Warehouse|wh' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\PriceSync.lua')) @('PriceSync') 'PriceSync|priceSync' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\FarmingHistory.lua')) @('FarmingHistory') 'FarmingHistory|fh' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\GoblinHub.lua')) @('GoblinHub') 'GoblinHub|hub' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\HubWarehouseView.lua')) @('HubWarehouseView') 'HubWarehouseView' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\HubShoppingView.lua')) @('HubShoppingView') 'HubShoppingView|hubShop' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\HubFarmingView.lua')) @('HubFarmingView') 'HubFarmingView' @()
+Check-ModuleMethods @((Join-Path $addonDir 'UI\AHSellAdvisor.lua')) @('AHSellAdvisor') 'AHSellAdvisor|sellAdv' @()
 
 # Verify test addon ns.* member calls against run_tests.lua definitions
 $testNsDefs = @{ 'WGH' = $true; 'TestSuites' = $true }

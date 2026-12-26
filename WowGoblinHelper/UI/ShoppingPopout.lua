@@ -44,11 +44,17 @@ function ShoppingPopout:PositionDefault()
         return
     end
     panel:ClearAllPoints()
-    if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
-        panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 8, 0)
-    else
-        panel:SetPoint("CENTER", UIParent, "CENTER", 320, 40)
+    if AuctionHouseFrame and AuctionHouseFrame:IsShown() and AuctionHouseFrame.GetRect and UIParent then
+        local left, bottom, width, height = AuctionHouseFrame:GetRect()
+        if left and bottom and width and height then
+            local ahScale = (AuctionHouseFrame.GetEffectiveScale and AuctionHouseFrame:GetEffectiveScale()) or 1
+            local uiScale = (UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+            local factor = (uiScale > 0) and (ahScale / uiScale) or 1
+            panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (left + width) * factor + 8, (bottom + height) * factor)
+            return
+        end
     end
+    panel:SetPoint("CENTER", UIParent, "CENTER", 320, 40)
 end
 
 function ShoppingPopout:Toggle()
@@ -62,6 +68,9 @@ function ShoppingPopout:Toggle()
             self:PositionDefault()
         end
         panel:Show()
+        if WGH.Widgets and WGH.Widgets.RaisePanel then
+            WGH.Widgets.RaisePanel(panel)
+        end
         self:Refresh()
     end
 end

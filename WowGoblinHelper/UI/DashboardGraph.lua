@@ -103,14 +103,26 @@ local function OnPlotHoverUpdate()
         GameTooltip:AddLine(timeText, 1.0, 0.84, 0.25)
 
         local ahPart = math.max(0, sample.total - sample.gold)
-        if activeUseTotal then
+        local stockPart = math.max(0, (sample.assets or sample.total) - sample.total)
+        if activeUseTotal == "ASSETS" then
+            GameTooltip:AddDoubleLine("Full Empire Worth:", WGH.Utils.FormatMoney(sample.assets or sample.total), 0.95, 0.85, 0.45, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Liquid Gold:", WGH.Utils.FormatMoney(sample.gold), 0.75, 0.75, 0.75, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Active AH Est.:", WGH.Utils.FormatMoney(ahPart), 0.75, 0.75, 0.75, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Warehouse Stock Est.:", WGH.Utils.FormatMoney(stockPart), 0.75, 0.75, 0.75, 1, 1, 1)
+        elseif activeUseTotal == true or activeUseTotal == "TOTAL" then
             GameTooltip:AddDoubleLine("Total (Gold + AH):", WGH.Utils.FormatMoney(sample.total), 0.82, 0.82, 0.82, 1, 1, 1)
             GameTooltip:AddDoubleLine("Liquid Gold:", WGH.Utils.FormatMoney(sample.gold), 0.72, 0.72, 0.72, 1, 1, 1)
             GameTooltip:AddDoubleLine("Active AH Est.:", WGH.Utils.FormatMoney(ahPart), 0.72, 0.72, 0.72, 1, 1, 1)
+            if stockPart > 0 then
+                GameTooltip:AddDoubleLine("Warehouse Stock Est.:", WGH.Utils.FormatMoney(stockPart), 0.65, 0.65, 0.65, 0.9, 0.9, 0.9)
+            end
         else
             GameTooltip:AddDoubleLine("Liquid Gold:", WGH.Utils.FormatMoney(sample.gold), 0.82, 0.82, 0.82, 1, 1, 1)
             if ahPart > 0 then
                 GameTooltip:AddDoubleLine("Active AH Est.:", WGH.Utils.FormatMoney(ahPart), 0.65, 0.65, 0.65, 0.9, 0.9, 0.9)
+            end
+            if stockPart > 0 then
+                GameTooltip:AddDoubleLine("Warehouse Stock Est.:", WGH.Utils.FormatMoney(stockPart), 0.65, 0.65, 0.65, 0.9, 0.9, 0.9)
             end
         end
 
@@ -129,9 +141,9 @@ local function OnPlotHoverUpdate()
     end
 end
 
-function Dashboard:BuildGraphSection(parentPanel)
+function Dashboard:BuildGraphSection(parentPanel, topOffset)
     graphFrame = CreateFrame("Frame", nil, parentPanel)
-    graphFrame:SetPoint("TOPLEFT", 14, -126)
+    graphFrame:SetPoint("TOPLEFT", 14, topOffset or -126)
     graphFrame:SetSize(732, 170)
 
     local bg = graphFrame:CreateTexture(nil, "BACKGROUND")
@@ -310,11 +322,16 @@ function Dashboard:RefreshGraph()
     end
     activeSeries = series
 
-    local modeLabel = graphUseTotal and "Gold + Active AH" or "Liquid Gold"
+    local modeLabel = "Liquid Gold"
+    if graphUseTotal == "ASSETS" then
+        modeLabel = "Full Empire (Gold + AH + Stock)"
+    elseif graphUseTotal == true or graphUseTotal == "TOTAL" then
+        modeLabel = "Gold + Active AH"
+    end
     local firstPt = series[1]
     local lastPt = series[#series]
-    local startVal = firstPt and (graphUseTotal and (firstPt.total or firstPt.gold or 0) or (firstPt.gold or 0)) or 0
-    local latestVal = lastPt and (graphUseTotal and (lastPt.total or lastPt.gold or 0) or (lastPt.gold or 0)) or (GetMoney and GetMoney() or 0)
+    local startVal = firstPt and Dashboard.ExtractPointValue(firstPt, graphUseTotal) or 0
+    local latestVal = lastPt and Dashboard.ExtractPointValue(lastPt, graphUseTotal) or (GetMoney and GetMoney() or 0)
     local rangeTag = (selectedDays == 0 and "All") or (selectedDays == 1 and "24h") or (tostring(selectedDays) .. "d")
     activeStartVal = startVal
     activeRangeTag = rangeTag
@@ -359,7 +376,7 @@ function Dashboard:RefreshGraph()
         maxT = math.max(now, series[#series].ts or now)
     end
     for _, pt in ipairs(series) do
-        local v = graphUseTotal and (pt.total or pt.gold or 0) or (pt.gold or 0)
+        local v = Dashboard.ExtractPointValue(pt, graphUseTotal)
         if v < minV then minV = v end
         if v > maxV then maxV = v end
     end

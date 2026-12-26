@@ -182,7 +182,7 @@ function Compat.HasItemOnUseSpell(itemID)
     if not ok then
         return false
     end
-    if issecretvalue and ((spellName ~= nil and issecretvalue(spellName)) or (spellID ~= nil and issecretvalue(spellID))) then
+    if issecretvalue and (issecretvalue(spellName) or issecretvalue(spellID)) then
         return false
     end
     return spellName ~= nil or spellID ~= nil
@@ -275,13 +275,14 @@ local function DetectLegacyPerkRank(targetName, pctStep, maxRank)
                 break
             end
             local aName = aura.name
-            if aName and (not issecretvalue or not issecretvalue(aName)) and aName == targetName then
+            if not (issecretvalue and issecretvalue(aName)) and type(aName) == "string" and aName == targetName then
                 local apps = aura.applications
-                if type(apps) == "number" and (not issecretvalue or not issecretvalue(apps)) and apps > 1 then
+                if not (issecretvalue and issecretvalue(apps)) and type(apps) == "number" and apps > 1 then
                     return math.max(1, math.min(maxRank, math.floor(apps)))
                 end
                 local pts = aura.points
-                local pct = (type(pts) == "table" and type(pts[1]) == "number") and math.abs(pts[1]) or nil
+                local p1 = (not (issecretvalue and issecretvalue(pts)) and type(pts) == "table") and pts[1] or nil
+                local pct = (not (issecretvalue and issecretvalue(p1)) and type(p1) == "number") and math.abs(p1) or nil
                 if pct and pctStep and pctStep > 0 and pct >= pctStep then
                     return math.max(1, math.min(maxRank, math.floor((pct / pctStep) + 0.5)))
                 end

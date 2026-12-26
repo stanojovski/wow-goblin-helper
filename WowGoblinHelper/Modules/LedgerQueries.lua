@@ -656,7 +656,7 @@ function Ledger:GetRealmNetWorthSeries(days, netWorthMap, nowTs, altTransfers)
 
     local combined = {}
     for _, t in ipairs(timestamps) do
-        local sumGold, sumTotal = 0, 0
+        local sumGold, sumTotal, sumAssets = 0, 0, 0
         for cIdx, s in ipairs(charSeries) do
             local p = ptrs[cIdx]
             while p < #s and s[p + 1].ts <= t do
@@ -665,17 +665,22 @@ function Ledger:GetRealmNetWorthSeries(days, netWorthMap, nowTs, altTransfers)
             ptrs[cIdx] = p
             local chosen = s[p]
             if chosen and (chosen.ts or 0) <= t then
-                sumGold = sumGold + (chosen.gold or 0)
-                sumTotal = sumTotal + (chosen.total or chosen.gold or 0)
+                local cGold = chosen.gold or 0
+                local cTotal = chosen.total or cGold
+                local cAssets = chosen.assets or cTotal
+                sumGold = sumGold + cGold
+                sumTotal = sumTotal + cTotal
+                sumAssets = sumAssets + cAssets
             end
         end
         for _, tr in ipairs(activeTransfers) do
             if t >= tr.sendTs and t < tr.endTs then
                 sumGold = sumGold + tr.copper
                 sumTotal = sumTotal + tr.copper
+                sumAssets = sumAssets + tr.copper
             end
         end
-        combined[#combined + 1] = { ts = t, gold = sumGold, total = sumTotal }
+        combined[#combined + 1] = { ts = t, gold = sumGold, total = sumTotal, assets = sumAssets }
     end
 
     return combined

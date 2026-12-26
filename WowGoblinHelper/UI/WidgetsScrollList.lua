@@ -112,6 +112,7 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
     local selectedIndex = nil
     local selectedKey = nil
     local onScrollCb = nil
+    local onHoverCb = nil
 
     -- Interactive proportional scrollbar track & draggable gold thumb on right edge
     local sbFrame = CreateFrame("Button", nil, container)
@@ -237,8 +238,10 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
         hl:SetColorTexture(0.85, 0.68, 0.25, 0.18)
 
         row.cells = {}
+        local colBounds = {}
         local cx = 6
         for cIdx, col in ipairs(columns) do
+            colBounds[cIdx] = { left = cx, right = cx + col.width }
             local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             local canTruncate = (cIdx == 1) and (col.noTruncate ~= true)
             if canTruncate then
@@ -258,19 +261,36 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
             cx = cx + col.width + 4
         end
 
-        row:SetScript("OnClick", function(self)
+        if row.RegisterForClicks then
+            row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        end
+
+        row:SetScript("OnClick", function(self, mouseBtn)
             local item = self.dataIndex and data[self.dataIndex]
             if not item then
                 return
             end
-            if WGH.Utils and WGH.Utils.TryInsertItemLink and WGH.Utils.TryInsertItemLink(item.itemLink, item.itemID) then
+            if mouseBtn ~= "RightButton" and WGH.Utils and WGH.Utils.TryInsertItemLink and WGH.Utils.TryInsertItemLink(item.itemLink, item.itemID) then
                 return
+            end
+            if GetCursorPosition and self.GetLeft then
+                local rLeft = self:GetLeft()
+                local scale = self:GetEffectiveScale() or 1
+                if rLeft then
+                    local relX = (GetCursorPosition() / scale) - rLeft
+                    for cIdx, col in ipairs(columns) do
+                        if col.onClick and relX >= (colBounds[cIdx].left - 2) and relX <= (colBounds[cIdx].right + 2) then
+                            col.onClick(item, mouseBtn or "LeftButton", self.dataIndex)
+                            return
+                        end
+                    end
+                end
             end
             selectedIndex = self.dataIndex
             selectedKey = keyFn(item)
             container:Refresh()
             if onRowClick then
-                onRowClick(item, self.dataIndex)
+                onRowClick(item, self.dataIndex, mouseBtn or "LeftButton")
             end
         end)
 
@@ -278,17 +298,26 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
             local item = self.dataIndex and data[self.dataIndex]
             if not item or not GameTooltip then return end
             local recipeSpellID = item.recipeID or (item.recipe and item.recipe.recipeID) or nil
+            local shown = false
             if item.itemLink or item.itemID or recipeSpellID then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                local shown = item.itemLink and pcall(GameTooltip.SetHyperlink, GameTooltip, item.itemLink) or false
+                shown = item.itemLink and pcall(GameTooltip.SetHyperlink, GameTooltip, item.itemLink) or false
                 if not shown and item.itemID then
                     shown = pcall(GameTooltip.SetItemByID, GameTooltip, item.itemID)
                 end
                 if not shown and recipeSpellID and GameTooltip.SetSpellByID then
                     shown = pcall(GameTooltip.SetSpellByID, GameTooltip, recipeSpellID)
                 end
-                if shown then GameTooltip:Show() else GameTooltip:Hide() end
             end
+            if onHoverCb then
+                if not shown then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                end
+                if onHoverCb(item, self, GameTooltip, shown) then
+                    shown = true
+                end
+            end
+            if shown then GameTooltip:Show() else GameTooltip:Hide() end
         end)
         row:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
@@ -440,6 +469,10 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
         onScrollCb = fn
     end
 
+    function container:SetOnRowHover(fn)
+        onHoverCb = fn
+    end
+
     function container:Refresh()
         for i = visibleRows + 1, maxPoolRows do
             rows[i].dataIndex = nil
@@ -490,4 +523,148 @@ function Widgets.CreateScrollList(parent, width, height, rowHeight, columns, onR
     end
 
     return container
+end
+
+function Widgets.CreateSearchBox(parent, width, placeholderText, onChanged, onEnter)
+    local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+    box:SetSize(width or 180, 22)
+    box:SetAutoFocus(false)
+    if box.SetTextInsets then
+        box:SetTextInsets(4, 20, 0, 0)
+    end
+
+    local placeholder = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    placeholder:SetPoint("LEFT", box, "LEFT", 6, 0)
+    placeholder:SetPoint("RIGHT", box, "RIGHT", -20, 0)
+    placeholder:SetJustifyH("LEFT")
+    placeholder:SetWordWrap(false)
+    placeholder:SetText(placeholderText or "Search...")
+
+    local clearBtn = CreateFrame("Button", nil, box)
+    clearBtn:SetSize(16, 16)
+    clearBtn:SetPoint("RIGHT", box, "RIGHT", -3, 0)
+    local clearFs = clearBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    clearFs:SetPoint("CENTER", 0, 0)
+    clearFs:SetText("|cff999999x|r")
+    clearBtn:SetScript("OnEnter", function() clearFs:SetText("|cffffffffx|r") end)
+    clearBtn:SetScript("OnLeave", function() clearFs:SetText("|cff999999x|r") end)
+    clearBtn:Hide()
+
+    local function updateDecorations()
+        local txt = box:GetText() or ""
+        if txt == "" then
+            clearBtn:Hide()
+            if box:HasFocus() then placeholder:Hide() else placeholder:Show() end
+        else
+            clearBtn:Show()
+            placeholder:Hide()
+        end
+    end
+
+    clearBtn:SetScript("OnClick", function()
+        box:SetText("")
+        box:ClearFocus()
+        updateDecorations()
+        if onChanged then onChanged("", true) end
+    end)
+
+    box:SetScript("OnEditFocusGained", updateDecorations)
+    box:SetScript("OnEditFocusLost", updateDecorations)
+    box:SetScript("OnTextChanged", function(_, userInput)
+        updateDecorations()
+        if userInput and onChanged then onChanged(box:GetText() or "", true) end
+    end)
+    box:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+        updateDecorations()
+        if onEnter then onEnter(self:GetText() or "") end
+    end)
+    box:SetScript("OnEscapePressed", function(self)
+        local hadText = (self:GetText() or "") ~= ""
+        self:SetText("")
+        self:ClearFocus()
+        updateDecorations()
+        if hadText and onChanged then onChanged("", true) end
+    end)
+
+    updateDecorations()
+    return box
+end
+
+-- Connected Browser-Style Tab (`CreateBrowserTabButton`):
+--   * Anchored by `BOTTOMLEFT` onto a horizontal divider rail (`2px` gap between left-aligned tabs).
+--   * Active tab stands `3px` taller (`27px` vs `24px`), wears a `2px` bright-gold top crown, matches the dark
+--     body background, and bridges across the `1px` rail line below so the tab visually merges into the page.
+function Widgets.CreateBrowserTabButton(parent, text, width, onClick)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(width or 116, 24)
+
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+
+    local topAccent = btn:CreateTexture(nil, "ARTWORK")
+    topAccent:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    topAccent:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+
+    local leftEdge = btn:CreateTexture(nil, "ARTWORK")
+    leftEdge:SetWidth(1)
+    leftEdge:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    leftEdge:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+
+    local rightEdge = btn:CreateTexture(nil, "ARTWORK")
+    rightEdge:SetWidth(1)
+    rightEdge:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+    rightEdge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+
+    local bottomBridge = btn:CreateTexture(nil, "OVERLAY")
+    bottomBridge:SetHeight(2)
+    bottomBridge:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, -1)
+    bottomBridge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, -1)
+    bottomBridge:SetColorTexture(0.08, 0.06, 0.05, 1.0)
+    bottomBridge:Hide()
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+    hl:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 0)
+    hl:SetColorTexture(1.0, 0.82, 0.25, 0.11)
+
+    local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("CENTER", btn, "CENTER", 0, -1)
+    label:SetText(text)
+    btn.label = label
+    btn.isTabActive = false
+
+    function btn:SetActive(active)
+        self.isTabActive = active and true or false
+        local baseLv = (parent and parent.GetFrameLevel and parent:GetFrameLevel()) or 1
+        if self.isTabActive then
+            self:SetHeight(27)
+            self:SetFrameLevel(baseLv + 5)
+            bg:SetColorTexture(0.08, 0.06, 0.05, 1.0)
+            topAccent:SetHeight(2)
+            topAccent:SetColorTexture(0.95, 0.77, 0.28, 1.0)
+            leftEdge:SetColorTexture(0.68, 0.54, 0.24, 0.95)
+            rightEdge:SetColorTexture(0.68, 0.54, 0.24, 0.95)
+            bottomBridge:Show()
+            hl:Hide()
+            label:SetPoint("CENTER", self, "CENTER", 0, 0)
+            label:SetTextColor(1.00, 0.91, 0.54)
+        else
+            self:SetHeight(24)
+            self:SetFrameLevel(baseLv + 2)
+            bg:SetColorTexture(0.14, 0.10, 0.06, 0.86)
+            topAccent:SetHeight(1)
+            topAccent:SetColorTexture(0.42, 0.34, 0.20, 0.78)
+            leftEdge:SetColorTexture(0.38, 0.30, 0.18, 0.72)
+            rightEdge:SetColorTexture(0.38, 0.30, 0.18, 0.72)
+            bottomBridge:Hide()
+            hl:Show()
+            label:SetPoint("CENTER", self, "CENTER", 0, -1)
+            label:SetTextColor(0.74, 0.68, 0.54)
+        end
+    end
+
+    btn:SetActive(false)
+    btn:SetScript("OnClick", onClick)
+    return btn
 end

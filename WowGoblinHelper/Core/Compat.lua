@@ -4,6 +4,12 @@ local WGH = ns.WGH
 local Compat = {}
 WGH.Compat = Compat
 
+local rawIsSecretValue = issecretvalue
+
+function Compat.IsSecretValue(val)
+    return (rawIsSecretValue and rawIsSecretValue(val)) and true or false
+end
+
 function Compat.GetRealmFactionKey()
     local realm = (GetRealmName and GetRealmName()) or "UnknownRealm"
     local faction = (UnitFactionGroup and UnitFactionGroup("player")) or "Neutral"
@@ -314,27 +320,27 @@ function Compat.RegisterItemTooltipCallback(callback)
             end
 
             local rawID = data and data.id
-            if rawID ~= nil and issecretvalue and issecretvalue(rawID) then
+            if issecretvalue and issecretvalue(rawID) then
                 return
             end
             local itemID = type(rawID) == "number" and rawID or nil
 
             local itemGUID = nil
             local rawGUID = data and data.guid
-            if type(rawGUID) == "string" and not (issecretvalue and issecretvalue(rawGUID)) then
+            if not (issecretvalue and issecretvalue(rawGUID)) and type(rawGUID) == "string" then
                 itemGUID = rawGUID
             end
 
             local itemLink = nil
             local rawHyperlink = data and data.hyperlink
-            if type(rawHyperlink) == "string" and not (issecretvalue and issecretvalue(rawHyperlink)) then
+            if not (issecretvalue and issecretvalue(rawHyperlink)) and type(rawHyperlink) == "string" then
                 if not itemID or WGH.Utils.GetItemIDFromLink(rawHyperlink) == itemID then
                     itemLink = rawHyperlink
                 end
             end
             if not itemLink and itemGUID and C_Item and C_Item.GetItemLinkByGUID then
                 local ok, gLink = pcall(C_Item.GetItemLinkByGUID, itemGUID)
-                if ok and type(gLink) == "string" and not (issecretvalue and issecretvalue(gLink)) then
+                if ok and not (issecretvalue and issecretvalue(gLink)) and type(gLink) == "string" then
                     if not itemID or WGH.Utils.GetItemIDFromLink(gLink) == itemID then
                         itemLink = gLink
                     end
@@ -345,7 +351,7 @@ function Compat.RegisterItemTooltipCallback(callback)
                 local ok, _, link = pcall(tooltip.GetItem, tooltip)
                 -- On Recipe tooltips (e.g. Plans: Lionheart Helm), tooltip:GetItem() returns the embedded crafted item's link
                 -- instead of the recipe! Only use link if its itemID matches data.id.
-                if ok and type(link) == "string" and not (issecretvalue and issecretvalue(link)) then
+                if ok and not (issecretvalue and issecretvalue(link)) and type(link) == "string" then
                     if not itemID or WGH.Utils.GetItemIDFromLink(link) == itemID then
                         itemLink = link
                     end

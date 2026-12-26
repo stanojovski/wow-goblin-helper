@@ -131,7 +131,7 @@ function AH:OnPostError()
 end
 
 function AH:OnSystemChatMsg(_, msg)
-    if type(msg) ~= "string" or (issecretvalue and issecretvalue(msg)) then
+    if (issecretvalue and issecretvalue(msg)) or type(msg) ~= "string" then
         return
     end
     local removedMsg = (type(ERR_AUCTION_REMOVED) == "string" and ERR_AUCTION_REMOVED ~= "") and ERR_AUCTION_REMOVED or "Auction canceled."

@@ -94,14 +94,14 @@ local function ShowDECard(breakdown, deVal)
     end
 
     local gtWidth = GameTooltip:GetWidth()
-    if not gtWidth or (issecretvalue and issecretvalue(gtWidth)) then
+    if (issecretvalue and issecretvalue(gtWidth)) or type(gtWidth) ~= "number" then
         gtWidth = 280
     end
     local cardH = 32 + (count * 16)
     card:SetSize(math.max(280, gtWidth, math.ceil(maxContentW)), cardH)
     card:ClearAllPoints()
     local gtBottom = GameTooltip:GetBottom()
-    if gtBottom and not (issecretvalue and issecretvalue(gtBottom)) and gtBottom < (cardH + 14) then
+    if not (issecretvalue and issecretvalue(gtBottom)) and type(gtBottom) == "number" and gtBottom < (cardH + 14) then
         card:SetPoint("BOTTOMLEFT", GameTooltip, "TOPLEFT", 0, 2)
     else
         card:SetPoint("TOPLEFT", GameTooltip, "BOTTOMLEFT", 0, -2)
@@ -430,7 +430,7 @@ end
 
 local function ResolveBagCleanupCandidateFromGUID(itemGUID)
     local bc = WGH:GetModule("BagCleanup")
-    if not (bc and itemGUID and bc.IsGeneralBagsFull and bc:IsGeneralBagsFull()) then
+    if not (bc and itemGUID and bc.IsCleanupActive and bc:IsCleanupActive()) then
         return nil
     end
     if not (C_Item and C_Item.GetItemLocation) then
@@ -632,7 +632,8 @@ function Tooltips:OnModifierChanged(_, key)
         return
     end
     local curHeader = headerFs:GetText()
-    if not curHeader or (issecretvalue and issecretvalue(curHeader))
+    if (issecretvalue and issecretvalue(curHeader))
+        or type(curHeader) ~= "string"
         or not string.find(curHeader, "|cffffd100WoW Goblin Helper|r", 1, true) then
         SetActiveShiftTooltip(self, nil)
         return

@@ -75,6 +75,7 @@ local PROTECTED_UTILITY_ITEMS = {
 BagCleanup.PROTECTED_UTILITY_ITEMS = PROTECTED_UTILITY_ITEMS
 
 local isGeneralBagsFull = false
+local isCleanupSessionLatched = false
 local candidatesDirty = true
 local lastPricingVersion = -1
 local activeCandidates = {}
@@ -86,6 +87,8 @@ local visitedQueueScratch = {}
 local pendingLoadWatch = {}
 local itemLoadListenerActive = false
 local overlayNotifyFn = nil
+local optionsRefreshFn = nil
+local optionsRefreshPending = false
 
 --------------------------------------------------------------------------------
 -- PURE GENERAL-BAG FULLNESS & 7-LAYER CANDIDATE EVALUATION ENGINE
@@ -132,6 +135,26 @@ function BagCleanup.CheckGeneralBagsFull(bagIDs, getNumSlotsFn, getFreeAndFamily
     end
     local isFull = (totalSlots > 0) and (freeSlots == 0)
     return isFull, freeSlots, totalSlots
+end
+
+-- Pure cleanup-session latch transition:
+--   * Activates only when normal bags hit 0 free slots (`nowFull == true`).
+--   * Once bags are open at 0 free slots, latches `nextLatched = true` so deleting multiple items
+--     keeps #1..#10 active and re-ranking until all bags are closed (`bagsCurrentlyShown == false`).
+-- Returns: nextFull (bool), nextLatched (bool), isActive (bool)
+function BagCleanup.ComputeNextCleanupState(prevLatched, nowFull, bagsCurrentlyShown, isEnabled)
+    if not isEnabled then
+        return false, false, false
+    end
+    local nextFull = (nowFull == true)
+    local nextLatched = false
+    if bagsCurrentlyShown then
+        if nextFull or prevLatched then
+            nextLatched = true
+        end
+    end
+    local isActive = nextFull or nextLatched
+    return nextFull, nextLatched, isActive
 end
 
 -- Evaluates a single general-bag slot through all 7 protection gates.
@@ -293,8 +316,33 @@ function BagCleanup.SortAndSliceCandidates(list, maxCount)
 end
 
 --------------------------------------------------------------------------------
--- SETTINGS, MANUAL PROTECTION (/wgh protect) & LIFECYCLE
+-- SETTINGS, CUSTOM PROTECTED BLOCKLIST & LIFECYCLE
 --------------------------------------------------------------------------------
+local function GetSingleItemLoadEvent()
+    if C_Item and C_Item.RequestLoadItemDataByID then
+        return "ITEM_DATA_LOAD_RESULT"
+    end
+    return "GET_ITEM_INFO_RECEIVED"
+end
+
+function BagCleanup:WatchUncachedItemID(itemID)
+    if type(itemID) ~= "number" or itemID <= 0 then
+        return
+    end
+    if not pendingLoadWatch[itemID] then
+        pendingLoadWatch[itemID] = true
+        WGH.Compat.RequestLoadItemData(itemID)
+    end
+    if not itemLoadListenerActive and WGH:IsModuleEnabled("BagCleanup") then
+        itemLoadListenerActive = true
+        WGH.Events:Register(GetSingleItemLoadEvent(), self, self.OnWatchedItemLoaded)
+    end
+end
+
+function BagCleanup:SetOptionsRefreshCallback(fn)
+    optionsRefreshFn = fn
+end
+
 function BagCleanup:GetConfig()
     local s = WGH.Database and WGH.Database:GetSettings()
     return (s and s.bagCleanup) or nil
@@ -321,106 +369,6 @@ function BagCleanup:IsIncludeUncommon()
     return (cfg and cfg.includeUncommon == true) or false
 end
 
-function BagCleanup:GetProtectedItemsMap()
-    if WGH.db then
-        WGH.db.protectedItems = type(WGH.db.protectedItems) == "table" and WGH.db.protectedItems or {}
-        return WGH.db.protectedItems
-    end
-    return nil
-end
-
-function BagCleanup:IsItemProtected(itemID)
-    if type(itemID) ~= "number" or itemID <= 0 then
-        return false
-    end
-    if PROTECTED_UTILITY_ITEMS[itemID] then
-        return true
-    end
-    local map = self:GetProtectedItemsMap()
-    return (map and map[itemID] == true) or false
-end
-
-function BagCleanup:SetItemProtected(itemID, protected)
-    if type(itemID) ~= "number" or itemID <= 0 then
-        return false
-    end
-    local map = self:GetProtectedItemsMap()
-    if not map then
-        return false
-    end
-    if protected then
-        map[itemID] = true
-    else
-        map[itemID] = nil
-    end
-    self:MarkCandidatesDirty()
-    return map[itemID] == true
-end
-
-function BagCleanup:ToggleItemProtected(itemID)
-    local map = self:GetProtectedItemsMap()
-    if not map or type(itemID) ~= "number" or itemID <= 0 then
-        return false
-    end
-    return self:SetItemProtected(itemID, not map[itemID])
-end
-
-function BagCleanup:OnInit()
-    WGH:RegisterSlashHandler("protect", function(argStr)
-        local trimmed = (type(argStr) == "string" and argStr:match("^%s*(.-)%s*$")) or ""
-        local lower = string.lower(trimmed)
-        local map = self:GetProtectedItemsMap() or {}
-
-        if lower == "" or lower == "list" then
-            local items = {}
-            for id in pairs(map) do
-                if type(id) == "number" then
-                    local name, link = WGH.Compat.GetItemInfo(id)
-                    items[#items + 1] = link or name or ("Item #" .. tostring(id))
-                end
-            end
-            if #items == 0 then
-                WGH:Print("No custom protected items set. Usage: |cffffd100/wgh protect [ItemLink or ItemID]|r")
-            else
-                table.sort(items)
-                WGH:Print("Custom protected items (" .. #items .. "): " .. table.concat(items, ", "))
-            end
-            return
-        elseif lower == "clear" then
-            WGH.Utils.Wipe(map)
-            self:MarkCandidatesDirty()
-            WGH:Print("Cleared all custom protected items.")
-            return
-        end
-
-        local itemID = WGH.Utils.GetItemIDFromLink(trimmed) or tonumber(trimmed)
-        if not itemID or itemID <= 0 then
-            WGH:Print("Usage: |cffffd100/wgh protect [Shift-Click Item or ItemID]|r (or |cffffd100/wgh protect list|r / |cffffd100clear|r)")
-            return
-        end
-        if PROTECTED_UTILITY_ITEMS[itemID] then
-            local name, link = WGH.Compat.GetItemInfo(itemID)
-            WGH:Print((link or name or ("Item #" .. itemID)) .. " is already permanently protected as a built-in utility item.")
-            return
-        end
-        local nowProtected = self:ToggleItemProtected(itemID)
-        local name, link = WGH.Compat.GetItemInfo(itemID)
-        local label = link or name or ("Item #" .. tostring(itemID))
-        if nowProtected then
-            WGH:Print(label .. " added to Bag Cleanup protected items (will never be highlighted).")
-        else
-            WGH:Print(label .. " removed from custom Bag Cleanup protection.")
-        end
-    end, "Protect/unprotect an item from Bag Cleanup borders (/wgh protect [Item])")
-end
-
-local function GetSingleItemLoadEvent()
-    if C_Item and C_Item.RequestLoadItemDataByID then
-        return "ITEM_DATA_LOAD_RESULT"
-    end
-    return "GET_ITEM_INFO_RECEIVED"
-end
-
 local function StopItemLoadListener(self)
     if itemLoadListenerActive then
         itemLoadListenerActive = false
@@ -429,9 +377,14 @@ local function StopItemLoadListener(self)
     WGH.Utils.Wipe(pendingLoadWatch)
 end
 
-local function NotifyOverlay()
+local function AreAnyBagsCurrentlyShown()
+    local bco = WGH:GetModule("BagCleanupOverlay")
+    return (bco and bco.IsAnyBagFrameShown and bco.IsAnyBagFrameShown()) or false
+end
+
+local function NotifyOverlay(self)
     if overlayNotifyFn then
-        overlayNotifyFn(isGeneralBagsFull)
+        overlayNotifyFn(self:IsCleanupActive())
     end
 end
 
@@ -449,22 +402,52 @@ end
 
 function BagCleanup:OnDisable()
     isGeneralBagsFull = false
+    isCleanupSessionLatched = false
     candidatesDirty = true
     WGH.Utils.Wipe(activeCandidates)
     WGH.Utils.Wipe(slotRankMap)
     StopItemLoadListener(self)
     WGH.Events:UnregisterAll(self)
-    NotifyOverlay()
+    NotifyOverlay(self)
 end
 
 function BagCleanup:IsGeneralBagsFull()
     return self:IsEnabled() and isGeneralBagsFull
 end
 
+function BagCleanup:IsSessionLatched()
+    return self:IsEnabled() and isCleanupSessionLatched
+end
+
+function BagCleanup:IsCleanupActive()
+    return self:IsEnabled() and (isGeneralBagsFull or isCleanupSessionLatched)
+end
+
+function BagCleanup:OnBagsVisibilityChanged(bagsShown)
+    local nextFull, nextLatched, isActive = BagCleanup.ComputeNextCleanupState(
+        isCleanupSessionLatched,
+        isGeneralBagsFull,
+        bagsShown == true,
+        self:IsEnabled()
+    )
+    local changed = (nextLatched ~= isCleanupSessionLatched) or (nextFull ~= isGeneralBagsFull)
+    isGeneralBagsFull = nextFull
+    isCleanupSessionLatched = nextLatched
+    if not isActive then
+        candidatesDirty = true
+        WGH.Utils.Wipe(activeCandidates)
+        WGH.Utils.Wipe(slotRankMap)
+        StopItemLoadListener(self)
+        if changed then
+            NotifyOverlay(self)
+        end
+    end
+end
+
 function BagCleanup:MarkCandidatesDirty()
     candidatesDirty = true
-    if isGeneralBagsFull then
-        NotifyOverlay()
+    if self:IsCleanupActive() then
+        NotifyOverlay(self)
     end
 end
 
@@ -474,7 +457,7 @@ function BagCleanup:OnSettingsChanged()
 end
 
 function BagCleanup:OnEquipmentSetsChanged()
-    if isGeneralBagsFull then
+    if self:IsCleanupActive() then
         self:MarkCandidatesDirty()
     end
 end
@@ -488,8 +471,19 @@ function BagCleanup:OnWatchedItemLoaded(_, itemID, success)
         itemLoadListenerActive = false
         WGH.Events:Unregister(GetSingleItemLoadEvent(), self)
     end
-    if success ~= false and isGeneralBagsFull then
-        self:MarkCandidatesDirty()
+    if success ~= false then
+        if self:IsCleanupActive() then
+            self:MarkCandidatesDirty()
+        end
+        if optionsRefreshFn and not optionsRefreshPending then
+            optionsRefreshPending = true
+            WGH.Compat.After(0.15, function()
+                optionsRefreshPending = false
+                if optionsRefreshFn then
+                    optionsRefreshFn()
+                end
+            end)
+        end
     end
 end
 
@@ -497,14 +491,15 @@ end
 -- Zero free-slot checks ever run when opening/closing bags with no inventory change!
 function BagCleanup:OnBagStateChanged()
     if not self:IsEnabled() then
-        local wasFull = isGeneralBagsFull
+        local wasActive = isGeneralBagsFull or isCleanupSessionLatched
         isGeneralBagsFull = false
+        isCleanupSessionLatched = false
         candidatesDirty = true
         WGH.Utils.Wipe(activeCandidates)
         WGH.Utils.Wipe(slotRankMap)
         StopItemLoadListener(self)
-        if wasFull then
-            NotifyOverlay()
+        if wasActive then
+            NotifyOverlay(self)
         end
         return
     end
@@ -517,14 +512,21 @@ function BagCleanup:OnBagStateChanged()
         generalBagIDsScratch
     )
 
-    isGeneralBagsFull = nowFull
+    local nextFull, nextLatched, isActive = BagCleanup.ComputeNextCleanupState(
+        isCleanupSessionLatched,
+        nowFull,
+        AreAnyBagsCurrentlyShown(),
+        true
+    )
+    isGeneralBagsFull = nextFull
+    isCleanupSessionLatched = nextLatched
     candidatesDirty = true
-    if not nowFull then
+    if not isActive then
         WGH.Utils.Wipe(activeCandidates)
         WGH.Utils.Wipe(slotRankMap)
         StopItemLoadListener(self)
     end
-    NotifyOverlay()
+    NotifyOverlay(self)
 end
 
 local function CollectQueuedReagents(outSet)
@@ -571,10 +573,10 @@ local function CollectQueuedReagents(outSet)
     return outSet
 end
 
--- Lazy evaluator: scans the ~80 general bag slots ONLY when bags are full AND open/queried,
+-- Lazy evaluator: scans the ~80 general bag slots ONLY when cleanup mode is active AND open/queried,
 -- then caches the result until `candidatesDirty` or `Pricing.dataVersion` changes!
 function BagCleanup:GetActiveCandidates()
-    if not self:IsGeneralBagsFull() then
+    if not self:IsCleanupActive() then
         return activeCandidates
     end
     local pricing = WGH:GetModule("Pricing")
@@ -597,7 +599,7 @@ function BagCleanup:GetActiveCandidates()
             WGH.Compat.IsReagentBagID,
             generalBagIDsScratch
         )
-        if not stillFull then
+        if not stillFull and not isCleanupSessionLatched then
             isGeneralBagsFull = false
             return activeCandidates
         end
@@ -690,7 +692,7 @@ function BagCleanup:GetActiveCandidates()
 end
 
 function BagCleanup:GetCandidateBySlot(bagID, slot)
-    if type(bagID) ~= "number" or type(slot) ~= "number" or not self:IsGeneralBagsFull() then
+    if type(bagID) ~= "number" or type(slot) ~= "number" or not self:IsCleanupActive() then
         return nil
     end
     self:GetActiveCandidates()

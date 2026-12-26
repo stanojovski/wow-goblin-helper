@@ -191,6 +191,13 @@ local function AddCardCheckbox(card, primaryLabel, hintText, getFn, setFn, opts)
     local indent = opts.indent or 0
     local cb = CreateFrame("CheckButton", nil, card, "UICheckButtonTemplate")
     cb:SetPoint("TOPLEFT", card, "TOPLEFT", 12 + indent, card.cursorY)
+    cb.Text:ClearAllPoints()
+    cb.Text:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    cb.Text:SetPoint("RIGHT", card, "RIGHT", -14, 0)
+    cb.Text:SetJustifyH("LEFT")
+    if cb.Text.SetWordWrap then
+        cb.Text:SetWordWrap(false)
+    end
     cb.Text:SetFontObject("GameFontHighlight")
     cb.Text:SetText(FormatOptionLabel(primaryLabel, hintText))
 
@@ -229,13 +236,17 @@ local function AddCardDropdown(card, primaryLabel, hintText, width, itemsOrFn, g
     local indent = opts.indent or 0
     local rowY = card.cursorY - 2
 
-    local lbl = card:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    lbl:SetPoint("TOPLEFT", card, "TOPLEFT", 16 + indent, rowY - 4)
-    lbl:SetJustifyH("LEFT")
-    lbl:SetText(FormatOptionLabel(primaryLabel, hintText))
-
     local dd = WGH.Widgets.CreateDropdown(card, width or 225, itemsOrFn, getFn, setFn)
     dd:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, rowY)
+
+    local lbl = card:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    lbl:SetPoint("TOPLEFT", card, "TOPLEFT", 16 + indent, rowY - 4)
+    lbl:SetPoint("RIGHT", dd, "LEFT", -10, 0)
+    lbl:SetJustifyH("LEFT")
+    if lbl.SetWordWrap then
+        lbl:SetWordWrap(false)
+    end
+    lbl:SetText(FormatOptionLabel(primaryLabel, hintText))
 
     local row = {
         label = lbl,
@@ -314,7 +325,7 @@ function Options:OnInit()
 
     -- 1. General & Interface Card
     local generalCard = CreateSectionCard(content, y, "General & Interface", "Core windows, minimap & vendor tools")
-    AddCardCheckbox(generalCard, "Show Minimap Button", "Ledger, Catalog, Shopping List, Gold/Hr & Options",
+    AddCardCheckbox(generalCard, "Show Minimap Button", "Goblin Hub, Gold/Hr Overlay & Options",
         function() return WGH.db.settings.minimap.show end,
         function(v)
             local mb = WGH:GetModule("MinimapButton")
@@ -323,7 +334,7 @@ function Options:OnInit()
     AddCardCheckbox(generalCard, "Auto-Close Professions Helper", "Close when Blizzard profession window closes",
         function() return WGH.db.settings.professions.closeWithBlizzardFrame end,
         function(v) WGH.db.settings.professions.closeWithBlizzardFrame = v end)
-    AddCardCheckbox(generalCard, "Show Vendor Sniper & 1-Click Queued Reagents", "Only offers vendor buys when cheaper than AH",
+    AddCardCheckbox(generalCard, "Show Vendor Sniper & Queued Reagents", "Only when cheaper than AH",
         function() return WGH.db.settings.merchant.showHelper ~= false end,
         function(v)
             local merch = WGH:GetModule("Merchant")
@@ -347,6 +358,69 @@ function Options:OnInit()
         function() return WGH.db.settings.useExternalPrices end,
         function(v) WGH.db.settings.useExternalPrices = v end)
     y = FinalizeSectionCard(generalCard, y)
+
+    -- 2. Goblin Network & AH Sell Advisor Card (v3.0.0)
+    local netCard = CreateSectionCard(content, y, "Goblin Network & AH Advisor", "Friend price sync & native Sell-tab profit guard")
+    AddCardCheckbox(netCard, "Show Sell-Tab Profit & Break-Even Card", "Docked outside native AH Sell tab",
+        function()
+            return not (WGH.db.settings.sellAdvisor and WGH.db.settings.sellAdvisor.enabled == false)
+        end,
+        function(v)
+            WGH.db.settings.sellAdvisor = WGH.db.settings.sellAdvisor or {}
+            WGH.db.settings.sellAdvisor.enabled = v and true or false
+            local sellAdv = WGH:GetModule("AHSellAdvisor")
+            if sellAdv and sellAdv.RefreshNow then
+                sellAdv:RefreshNow(true)
+            end
+        end)
+
+    local guildSyncCheck, partySyncCheck, neutralShareCheck = nil, nil, nil
+    local function syncNetworkChildren(isEnabled)
+        if guildSyncCheck then guildSyncCheck:SetRowEnabled(isEnabled) end
+        if partySyncCheck then partySyncCheck:SetRowEnabled(isEnabled) end
+        if neutralShareCheck then neutralShareCheck:SetRowEnabled(isEnabled) end
+    end
+
+    AddCardCheckbox(netCard, "Enable Goblin Network Price Sync", "Share fresh AH prices with online friends",
+        function()
+            return not (WGH.db.settings.goblinNetwork and WGH.db.settings.goblinNetwork.enabled == false)
+        end,
+        function(v)
+            WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
+            WGH.db.settings.goblinNetwork.enabled = v and true or false
+        end,
+        { onSync = syncNetworkChildren })
+
+    guildSyncCheck = AddCardCheckbox(netCard, "Sync with Guild Members", "Exchange prices over GUILD addon channel",
+        function()
+            return not (WGH.db.settings.goblinNetwork and WGH.db.settings.goblinNetwork.syncGuild == false)
+        end,
+        function(v)
+            WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
+            WGH.db.settings.goblinNetwork.syncGuild = v and true or false
+        end,
+        { indent = 22 })
+
+    partySyncCheck = AddCardCheckbox(netCard, "Sync with Party & Raid", "Exchange prices in non-instance groups",
+        function()
+            return not (WGH.db.settings.goblinNetwork and WGH.db.settings.goblinNetwork.syncParty == false)
+        end,
+        function(v)
+            WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
+            WGH.db.settings.goblinNetwork.syncParty = v and true or false
+        end,
+        { indent = 22 })
+
+    neutralShareCheck = AddCardCheckbox(netCard, "Auto-Share Neutral AH Scans", "Booty Bay / Tanaris / Everlook scans",
+        function()
+            return not (WGH.db.settings.goblinNetwork and WGH.db.settings.goblinNetwork.shareNeutralAH == false)
+        end,
+        function(v)
+            WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
+            WGH.db.settings.goblinNetwork.shareNeutralAH = v and true or false
+        end,
+        { indent = 22 })
+    y = FinalizeSectionCard(netCard, y)
 
     -- 2. Legacy Perks Card
     local perksCard = CreateSectionCard(content, y, "Legacy Perks", "Forever Legacy Tree auto-detection")
@@ -376,16 +450,24 @@ function Options:OnInit()
         end)
     y = FinalizeSectionCard(perksCard, y)
 
-    -- 3. Bag Cleanup Helper Card (with indented auto-dimmed sub-options)
+    -- 3. Bag Cleanup Helper Card (with indented auto-dimmed sub-options & protected items blocklist)
     local bagCard = CreateSectionCard(content, y, "Bag Cleanup Helper", "Lowest-value slot borders when normal bags are full")
     local greenChildCheck = nil
     local barrierChildRow = nil
+    local protectInputRow = nil
+    local protectedListRow = nil
     local function syncBagCleanupChildren(isEnabled)
         if greenChildCheck then
             greenChildCheck:SetRowEnabled(isEnabled)
         end
         if barrierChildRow then
             barrierChildRow:SetRowEnabled(isEnabled)
+        end
+        if protectInputRow then
+            protectInputRow:SetRowEnabled(isEnabled)
+        end
+        if protectedListRow then
+            protectedListRow:SetRowEnabled(isEnabled)
         end
     end
 
@@ -400,7 +482,7 @@ function Options:OnInit()
         end,
         { onSync = syncBagCleanupChildren })
 
-    greenChildCheck = AddCardCheckbox(bagCard, "Allow Unbound Green (Uncommon) Drops", "Include BoE greens as cleanup candidates",
+    greenChildCheck = AddCardCheckbox(bagCard, "Allow Unbound Green (Uncommon) Drops", "Include BoE greens as candidates",
         function()
             return (WGH.db.settings.bagCleanup and WGH.db.settings.bagCleanup.includeUncommon == true) or false
         end,
@@ -411,7 +493,7 @@ function Options:OnInit()
         end,
         { indent = 22 })
 
-    barrierChildRow = AddCardDropdown(bagCard, "Max Stack Value Barrier", "Never highlight stacks above this value", 215, BAG_CLEANUP_CAP_OPTIONS,
+    barrierChildRow = AddCardDropdown(bagCard, "Max Stack Value Barrier", "Ignore stacks above cap", 242, BAG_CLEANUP_CAP_OPTIONS,
         function()
             local c = WGH.db.settings.bagCleanup and WGH.db.settings.bagCleanup.maxStackCopper
             if type(c) == "number" and c >= 0 then
@@ -425,6 +507,260 @@ function Options:OnInit()
             notifyBagCleanupSettings()
         end,
         { indent = 22 })
+
+    -- Protected Blocklist State & Controls (aligned 168px field + 6px gap + 68px action button = 242px)
+    local selectedProtectedID = nil
+    local protectedRowEnabled = true
+    local refreshProtectedControls = nil
+    local protectComboRef = nil
+
+    local function FormatResolvedItemLabel(itemID)
+        local name, link = WGH.Compat.GetItemInfo(itemID)
+        return link or name or ("Item #" .. tostring(itemID))
+    end
+
+    local function CommitProtectItemID(itemID)
+        local bc = WGH:GetModule("BagCleanup")
+        if not bc then
+            return
+        end
+        local added, status = bc:AddProtectedItem(itemID)
+        local itemLabel = FormatResolvedItemLabel(itemID)
+        if protectComboRef then
+            protectComboRef:ClearSelection()
+        end
+        if added then
+            selectedProtectedID = itemID
+            if refreshProtectedControls then
+                refreshProtectedControls()
+            end
+            WGH:Print(itemLabel .. " added to Bag Cleanup protected list.")
+        elseif status == "ALREADY_PROTECTED" then
+            selectedProtectedID = itemID
+            if refreshProtectedControls then
+                refreshProtectedControls()
+            end
+            WGH:Print(itemLabel .. " is already in your Bag Cleanup protected list.")
+        elseif status == "BUILTIN_PROTECTED" then
+            WGH:Print(itemLabel .. " is already permanently protected as a built-in utility item.")
+        end
+    end
+
+    -- Row A: Protect Item Searchable Bag-Picker Combobox + [Protect] Button
+    do
+        local rowY = bagCard.cursorY - 2
+
+        local function SubmitProtectCombo()
+            if not protectComboRef then
+                return
+            end
+            local pickedID = protectComboRef:GetSelectedValue()
+            if type(pickedID) == "number" and pickedID > 0 then
+                CommitProtectItemID(pickedID)
+                return
+            end
+            local txt = (protectComboRef:GetQueryText() or ""):match("^%s*(.-)%s*$") or ""
+            if txt == "" then
+                return
+            end
+            local bc = WGH:GetModule("BagCleanup")
+            if not bc then
+                return
+            end
+            local matches = bc.GetProtectPickerItems and bc:GetProtectPickerItems(txt) or nil
+            if matches and matches[1] and not matches[1].disabled and type(matches[1].value) == "number" and matches[1].value > 0 then
+                CommitProtectItemID(matches[1].value)
+                return
+            end
+            local resolvedID, errReason = bc:ResolveItemInput(txt)
+            if resolvedID then
+                CommitProtectItemID(resolvedID)
+            elseif errReason == "NOT_FOUND" then
+                WGH:Print("Could not find '" .. txt .. "' in your bags or price cache.")
+            end
+        end
+
+        local addBtn = WGH.Widgets.CreateButton(bagCard, "Protect", 68, 22, SubmitProtectCombo)
+        addBtn:SetPoint("TOPRIGHT", bagCard, "TOPRIGHT", -14, rowY)
+
+        protectComboRef = WGH.Widgets.CreateSearchComboBox(
+            bagCard,
+            168,
+            "Pick or search item...",
+            function(queryText)
+                local bc = WGH:GetModule("BagCleanup")
+                return (bc and bc.GetProtectPickerItems and bc:GetProtectPickerItems(queryText)) or {}
+            end,
+            nil,
+            function()
+                SubmitProtectCombo()
+            end
+        )
+        protectComboRef:SetPoint("RIGHT", addBtn, "LEFT", -6, 0)
+
+        local addLbl = bagCard:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        addLbl:SetPoint("TOPLEFT", bagCard, "TOPLEFT", 38, rowY - 4)
+        addLbl:SetPoint("RIGHT", protectComboRef, "LEFT", -10, 0)
+        addLbl:SetJustifyH("LEFT")
+        if addLbl.SetWordWrap then
+            addLbl:SetWordWrap(false)
+        end
+        addLbl:SetText(FormatOptionLabel("Protect Item", "Pick from bags or type to search"))
+
+        protectInputRow = {
+            SetRowEnabled = function(_, enabled)
+                local isOn = (enabled ~= false)
+                addLbl:SetAlpha(isOn and 1.0 or 0.42)
+                protectComboRef:SetComboEnabled(isOn)
+                addBtn:SetAlpha(isOn and 1.0 or 0.45)
+                if isOn then
+                    addBtn:Enable()
+                else
+                    addBtn:Disable()
+                end
+            end,
+        }
+        bagCard.cursorY = bagCard.cursorY - 32
+    end
+
+    -- Row B: Protected Items (N) Dropdown + [Remove] Button
+    do
+        local rowY = bagCard.cursorY - 2
+        local listLbl = nil
+        local listDD = nil
+        local removeBtn = nil
+
+        local function BuildProtectedDropdownItems()
+            local bc = WGH:GetModule("BagCleanup")
+            local list = (bc and bc.GetCustomProtectedItemsList and bc:GetCustomProtectedItemsList()) or {}
+            if #list == 0 then
+                selectedProtectedID = nil
+                return {
+                    { value = 0, label = "None protected yet", disabled = true },
+                }
+            end
+            local foundSelected = false
+            for i = 1, #list do
+                if list[i].itemID == selectedProtectedID then
+                    foundSelected = true
+                    break
+                end
+            end
+            if not foundSelected then
+                selectedProtectedID = list[1].itemID
+            end
+            return list
+        end
+
+        local function UpdateRemoveBtnState(itemCount)
+            if not removeBtn then
+                return
+            end
+            local canClick = protectedRowEnabled and (itemCount > 0) and (type(selectedProtectedID) == "number" and selectedProtectedID > 0)
+            if canClick then
+                removeBtn:Enable()
+                removeBtn:SetAlpha(1.0)
+            else
+                removeBtn:Disable()
+                removeBtn:SetAlpha(0.45)
+            end
+        end
+
+        refreshProtectedControls = function()
+            local bc = WGH:GetModule("BagCleanup")
+            local _, count = 0, 0
+            if bc and bc.GetCustomProtectedItemsList then
+                _, count = bc:GetCustomProtectedItemsList()
+            end
+            if listLbl then
+                listLbl:SetText(FormatOptionLabel("Protected Items (" .. tostring(count) .. ")", "Never highlighted when full"))
+            end
+            if listDD then
+                listDD:RefreshText()
+            end
+            UpdateRemoveBtnState(count)
+        end
+
+        removeBtn = WGH.Widgets.CreateButton(bagCard, "Remove", 68, 22, function()
+            local bc = WGH:GetModule("BagCleanup")
+            if not (bc and type(selectedProtectedID) == "number" and selectedProtectedID > 0) then
+                return
+            end
+            local removedID = selectedProtectedID
+            local itemLabel = FormatResolvedItemLabel(removedID)
+            if bc:RemoveProtectedItem(removedID) then
+                selectedProtectedID = nil
+                refreshProtectedControls()
+                WGH:Print(itemLabel .. " removed from Bag Cleanup protected list.")
+            end
+        end)
+        removeBtn:SetPoint("TOPRIGHT", bagCard, "TOPRIGHT", -14, rowY)
+
+        listDD = WGH.Widgets.CreateDropdown(bagCard, 168, BuildProtectedDropdownItems,
+            function()
+                BuildProtectedDropdownItems()
+                return selectedProtectedID or 0
+            end,
+            function(val)
+                if type(val) == "number" and val > 0 then
+                    selectedProtectedID = val
+                    refreshProtectedControls()
+                end
+            end)
+        listDD:SetPoint("RIGHT", removeBtn, "LEFT", -6, 0)
+        listDD:SetScript("OnEnter", function(self)
+            if GameTooltip and type(selectedProtectedID) == "number" and selectedProtectedID > 0 and GameTooltip.SetItemByID then
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetItemByID(selectedProtectedID)
+                GameTooltip:Show()
+            end
+        end)
+        listDD:SetScript("OnLeave", function(self)
+            if GameTooltip and GameTooltip:GetOwner() == self then
+                GameTooltip:Hide()
+            end
+        end)
+
+        listLbl = bagCard:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        listLbl:SetPoint("TOPLEFT", bagCard, "TOPLEFT", 38, rowY - 4)
+        listLbl:SetPoint("RIGHT", listDD, "LEFT", -10, 0)
+        listLbl:SetJustifyH("LEFT")
+        if listLbl.SetWordWrap then
+            listLbl:SetWordWrap(false)
+        end
+
+        bagCard:HookScript("OnShow", function()
+            if protectComboRef then
+                protectComboRef:ClearSelection()
+            end
+            refreshProtectedControls()
+        end)
+
+        local bc = WGH:GetModule("BagCleanup")
+        if bc and bc.SetOptionsRefreshCallback then
+            bc:SetOptionsRefreshCallback(function()
+                if bagCard:IsVisible() then
+                    refreshProtectedControls()
+                    if protectComboRef then
+                        protectComboRef:RefreshIfOpen()
+                    end
+                end
+            end)
+        end
+
+        protectedListRow = {
+            SetRowEnabled = function(_, enabled)
+                protectedRowEnabled = (enabled ~= false)
+                listLbl:SetAlpha(protectedRowEnabled and 1.0 or 0.42)
+                if listDD.SetDropdownEnabled then
+                    listDD:SetDropdownEnabled(protectedRowEnabled)
+                end
+                refreshProtectedControls()
+            end,
+        }
+        refreshProtectedControls()
+        bagCard.cursorY = bagCard.cursorY - 32
+    end
     y = FinalizeSectionCard(bagCard, y)
 
     -- 4. Optional Tooltip Info Card

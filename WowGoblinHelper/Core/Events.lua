@@ -45,15 +45,15 @@ function Events.ShouldDropSecretEvent(event, a1, a2, a3, checkFn)
         return false
     end
     if rule == 1 then
-        return a1 ~= nil and isSecret(a1) or false
+        return isSecret(a1) and true or false
     elseif rule == 2 then
-        return a2 ~= nil and isSecret(a2) or false
+        return isSecret(a2) and true or false
     elseif rule == 12 then
-        return (a1 ~= nil and isSecret(a1)) or (a2 ~= nil and isSecret(a2)) or false
+        return (isSecret(a1) or isSecret(a2)) and true or false
     elseif rule == 13 then
-        return (a1 ~= nil and isSecret(a1)) or (a3 ~= nil and isSecret(a3)) or false
+        return (isSecret(a1) or isSecret(a3)) and true or false
     elseif rule == 123 then
-        return (a1 ~= nil and isSecret(a1)) or (a2 ~= nil and isSecret(a2)) or (a3 ~= nil and isSecret(a3)) or false
+        return (isSecret(a1) or isSecret(a2) or isSecret(a3)) and true or false
     end
     return false
 end

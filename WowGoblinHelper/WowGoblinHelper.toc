@@ -2,7 +2,7 @@
 ## Title: WoW Goblin Helper
 ## Notes: Gold-making helper for World of Warcraft: Forever (AH pricing, crafting profits, arbitrage, vendor helper, alt inventory, personal ledger, net worth graph & Gold/Hr farming tracker).
 ## Author: shadowQQ
-## Version: 2.10.0
+## Version: 3.0.0
 ## IconTexture: Interface\AddOns\WowGoblinHelper\Media\Logo
 ## SavedVariables: WowGoblinHelperDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
@@ -26,15 +26,19 @@ Modules/CraftingFastSolver.lua
 Modules/CraftingQueue.lua
 Modules/SkillUpPlanner.lua
 Modules/Inventory.lua
+Modules/Warehouse.lua
 Modules/Ledger.lua
 Modules/LedgerNetWorth.lua
 Modules/LedgerMail.lua
 Modules/LedgerQueries.lua
+Modules/PriceSync.lua
 Modules/Tooltips.lua
+Modules/FarmingHistory.lua
 Modules/Farming.lua
 Modules/VersionCheck.lua
 Modules/MarketCatalog.lua
 Modules/BagCleanup.lua
+Modules/BagCleanupBlocklist.lua
 UI/Widgets.lua
 UI/WidgetsScrollList.lua
 UI/AuctionHouse.lua
@@ -42,6 +46,7 @@ UI/AHNativeGuard.lua
 UI/AHLiveQueue.lua
 UI/AHDeals.lua
 UI/AHCanceling.lua
+UI/AHSellAdvisor.lua
 UI/Professions.lua
 UI/ProfessionsTabs.lua
 UI/ShoppingPopout.lua
@@ -51,6 +56,10 @@ UI/DashboardGraphMath.lua
 UI/DashboardGraph.lua
 UI/MarketCatalogView.lua
 UI/MarketCatalogDetail.lua
+UI/HubWarehouseView.lua
+UI/HubShoppingView.lua
+UI/HubFarmingView.lua
+UI/GoblinHub.lua
 UI/FarmingOverlay.lua
 UI/BagCleanupOverlay.lua
 UI/MinimapButton.lua

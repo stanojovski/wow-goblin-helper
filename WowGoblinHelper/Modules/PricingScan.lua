@@ -364,6 +364,12 @@ function Pricing:AdvanceBrowseScan()
             browsePagesScanned,
             durLabel
         ))
+        if hasFull then
+            local priceSync = WGH:GetModule("PriceSync")
+            if priceSync and priceSync.OnLocalScanFinished then
+                priceSync:OnLocalScanFinished(state.isNeutralAH, mode)
+            end
+        end
         return
     end
 

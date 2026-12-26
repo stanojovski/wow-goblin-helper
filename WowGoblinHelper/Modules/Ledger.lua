@@ -499,7 +499,7 @@ function Ledger:InvalidateRecipeLookup()
 end
 
 function Ledger:FindRecipeBySpellID(spellID)
-    if not spellID or (issecretvalue and issecretvalue(spellID)) then
+    if (issecretvalue and issecretvalue(spellID)) or not spellID then
         return nil
     end
     local realmDB = WGH.Database:GetRealmDB()

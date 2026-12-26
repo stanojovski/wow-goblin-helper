@@ -1,13 +1,10 @@
 local _, ns = ...
 local WGH = ns.WGH
 
--- Standalone Zero-Taint Market Catalog Window (/wgh items, or Shift-Left-Click Minimap)
+-- Goblin Hub Tab 2: Market Catalog (v3.0.0)
 -- Browse & search cached Faction / Neutral AH items without needing them in bags, inspect full WGH tooltips,
--- compare Best Source (NPC vs Craft vs Faction vs Neutral), and scrub a daily price trend mini-sparkline.
+-- compare Best Source (NPC vs Craft vs Faction vs Neutral), query online friends, and scrub a daily price trend mini-sparkline.
 local MarketCatalogView = WGH:RegisterModule("MarketCatalogView", {})
-
-local PANEL_WIDTH = 760
-local PANEL_HEIGHT = 552
 
 local SOURCE_OPTIONS = {
     { value = "ALL",     label = "All Cached" },
@@ -50,14 +47,8 @@ function MarketCatalogView:GetActiveSourceFilter()
 end
 
 --------------------------------------------------------------------------------
--- LIFECYCLE & SLASH COMMANDS
+-- LIFECYCLE
 --------------------------------------------------------------------------------
-function MarketCatalogView:OnInit()
-    WGH:RegisterSlashHandler("items", function()
-        self:TogglePanel()
-    end, "Open the Market Catalog (search cached AH item prices & trends)")
-end
-
 function MarketCatalogView:OnEnable()
 end
 
@@ -67,32 +58,14 @@ function MarketCatalogView:OnDisable()
     if mc and mc.SetHydrationActive then
         mc:SetHydrationActive(false)
     end
-    if panel then
-        panel:Hide()
-    end
 end
 
-function MarketCatalogView:TogglePanel()
-    if not panel then
-        self:BuildPanel()
-    end
-    if panel:IsShown() then
-        panel:Hide()
-    else
-        self:ShowPanel()
-    end
-end
-
-function MarketCatalogView:ShowPanel()
-    if not panel then
-        self:BuildPanel()
-    end
-    panel:Show()
+function MarketCatalogView:OnTabActivated()
     self:Refresh(false)
 end
 
 function MarketCatalogView:RefreshIfShown()
-    if panel and panel:IsShown() then
+    if panel and panel:IsVisible() then
         self:Refresh(true)
     end
 end
@@ -130,7 +103,7 @@ end
 -- Fast-path repaint during background name hydration: repaints ONLY the 15 visible rows (<0.05ms, 0 allocations)
 -- unless the user is actively filtering by text or sorting alphabetically by Item Name.
 function MarketCatalogView:RepaintHydratedVisible()
-    if not (panel and panel:IsShown() and catalogList) then
+    if not (panel and panel:IsVisible() and catalogList) then
         return
     end
     local query = (searchBox and searchBox:GetText()) or ""
@@ -151,7 +124,7 @@ function MarketCatalogView:RepaintHydratedVisible()
 end
 
 function MarketCatalogView:OnItemInfoReceived(_, itemID, success)
-    if success == false or not (panel and panel:IsShown()) then
+    if success == false or not (panel and panel:IsVisible()) then
         return
     end
     local mc = WGH:GetModule("MarketCatalog")
@@ -247,7 +220,7 @@ local function InstallSearchLinkHook(viewSelf)
         if not (searchBox and searchBox:IsVisible() and searchBox:HasFocus()) then
             return
         end
-        if type(link) ~= "string" or (issecretvalue and issecretvalue(link)) then
+        if (issecretvalue and issecretvalue(link)) or type(link) ~= "string" then
             return
         end
         local name = link:match("%[([^%[%]]+)%]")
@@ -266,24 +239,14 @@ local function InstallSearchLinkHook(viewSelf)
 end
 
 --------------------------------------------------------------------------------
--- STANDALONE WINDOW CONSTRUCTION
+-- EMBEDDED HUB TAB & STANDALONE FALLBACK CONSTRUCTION
 --------------------------------------------------------------------------------
-function MarketCatalogView:BuildPanel()
-    panel = WGH.Widgets.CreatePanel("WowGoblinHelperMarketCatalogWindow", UIParent, PANEL_WIDTH, PANEL_HEIGHT)
-    panel:SetPoint("CENTER", UIParent, "CENTER", 0, 24)
-    panel:SetFrameStrata("HIGH")
-    panel:SetMovable(true)
-    panel:SetClampedToScreen(true)
-    panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", panel.StartMoving)
-    panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
-    panel:Hide()
-
+local function BuildCatalogInterior(self, container, topY, listHeight)
     local mc = WGH:GetModule("MarketCatalog")
     local itemLoadEvent = GetItemLoadEventName()
     if mc and mc.SetHydrateProgressCallback then
         mc:SetHydrateProgressCallback(function(isActive)
-            if panel and panel:IsShown() then
+            if panel and panel:IsVisible() then
                 UpdateFooterStatus(mc)
                 if not isActive then
                     self:RepaintHydratedVisible()
@@ -292,31 +255,23 @@ function MarketCatalogView:BuildPanel()
         end)
     end
 
-    panel:SetScript("OnShow", function()
+    container:HookScript("OnShow", function()
         WGH.Events:Register(itemLoadEvent, self, self.OnItemInfoReceived)
         if mc and mc.SetHydrationActive then
             mc:SetHydrationActive(true)
         end
     end)
 
-    panel:SetScript("OnHide", function()
+    container:HookScript("OnHide", function()
         WGH.Events:Unregister(itemLoadEvent, self)
         if mc and mc.SetHydrationActive then
             mc:SetHydrationActive(false)
         end
     end)
 
-    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", 14, -11)
-    title:SetText("|cffffd100WoW Goblin Helper|r |cffdddddd— Market Catalog|r")
-
-    local closeBtn = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
-    closeBtn:SetPoint("TOPRIGHT", -2, -2)
-
-    -- Top Filter Bar
     searchBox = WGH.Widgets.CreateSearchBox(
-        panel,
-        255,
+        container,
+        228,
         "Search item name or ID (Shift-Click)...",
         function()
             self:Refresh(false)
@@ -325,12 +280,12 @@ function MarketCatalogView:BuildPanel()
             self:Refresh(false)
         end
     )
-    searchBox:SetPoint("TOPLEFT", 16, -38)
+    searchBox:SetPoint("TOPLEFT", 14, topY)
     InstallSearchLinkHook(self)
 
     sourceDropdown = WGH.Widgets.CreateDropdown(
-        panel,
-        136,
+        container,
+        122,
         SOURCE_OPTIONS,
         function() return activeSourceFilter end,
         function(val)
@@ -338,11 +293,11 @@ function MarketCatalogView:BuildPanel()
             self:Refresh(false)
         end
     )
-    sourceDropdown:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
+    sourceDropdown:SetPoint("LEFT", searchBox, "RIGHT", 8, 0)
 
     categoryDropdown = WGH.Widgets.CreateDropdown(
-        panel,
-        158,
+        container,
+        142,
         CATEGORY_OPTIONS,
         function() return activeCategoryFilter end,
         function(val)
@@ -350,13 +305,12 @@ function MarketCatalogView:BuildPanel()
             self:Refresh(false)
         end
     )
-    categoryDropdown:SetPoint("LEFT", sourceDropdown, "RIGHT", 8, 0)
+    categoryDropdown:SetPoint("LEFT", sourceDropdown, "RIGHT", 6, 0)
 
-    countBadgeText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    countBadgeText:SetPoint("RIGHT", panel, "TOPRIGHT", -16, -49)
+    countBadgeText = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    countBadgeText:SetPoint("RIGHT", container, "TOPRIGHT", -14, topY - 11)
     countBadgeText:SetJustifyH("RIGHT")
 
-    -- 5-Column Sortable Table
     local columns = {
         {
             title = "Item",
@@ -413,9 +367,9 @@ function MarketCatalogView:BuildPanel()
     }
 
     catalogList = WGH.Widgets.CreateScrollList(
-        panel,
+        container,
         736,
-        340,
+        listHeight or 340,
         21,
         columns,
         function(item)
@@ -429,7 +383,7 @@ function MarketCatalogView:BuildPanel()
         end,
         function(e) return e and e.itemID end
     )
-    catalogList:SetPoint("TOPLEFT", 12, -68)
+    catalogList:SetPoint("TOPLEFT", 12, topY - 30)
     if catalogList.SetOnScroll then
         catalogList:SetOnScroll(function(sIdx, eIdx, list)
             if mc and mc.PrioritizeHydrationRange then
@@ -438,14 +392,20 @@ function MarketCatalogView:BuildPanel()
         end)
     end
 
-    -- Bottom Detail & Daily Price Trend Mini-Sparkline Card
     if self.BuildDetailCard then
-        self:BuildDetailCard(panel, catalogList)
+        self:BuildDetailCard(container, catalogList)
     end
 
-    -- Footer Status Line
-    footerText = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    footerText:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 14, 10)
+    footerText = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    footerText:SetPoint("BOTTOMLEFT", container, "BOTTOMLEFT", 14, 7)
     footerText:SetJustifyH("LEFT")
     UpdateFooterStatus(mc)
+end
+
+function MarketCatalogView:BuildIntoContainer(container)
+    if panel then
+        return
+    end
+    panel = container
+    BuildCatalogInterior(self, container, -8, 386)
 end

@@ -6,15 +6,6 @@ local CraftingQueue = WGH:RegisterModule("CraftingQueue", {})
 local sendMailHooked = false
 local stagedMailItems = {} -- [itemID] = totalCount currently attached to outgoing SendMail panel
 
-function CraftingQueue:OnInit()
-    WGH:RegisterSlashHandler("shop", function()
-        local pop = WGH:GetModule("ShoppingPopout")
-        if pop and pop.Toggle then
-            pop:Toggle()
-        end
-    end, "Toggle the standalone Shopping List popout window")
-end
-
 function CraftingQueue:OnEnable()
     local E = WGH.Events
     E:RegisterPlayerUnitEvent("UNIT_SPELLCAST_SUCCEEDED", self, self.OnSpellCastSucceeded)
@@ -87,6 +78,10 @@ function CraftingQueue:NotifyShoppingChanged()
     local pop = WGH:GetModule("ShoppingPopout")
     if pop and pop.RefreshIfShown then
         pop:RefreshIfShown()
+    end
+    local hubShop = WGH:GetModule("HubShoppingView")
+    if hubShop and hubShop.RefreshIfShown then
+        hubShop:RefreshIfShown()
     end
     local ah = WGH:GetModule("AuctionHouse")
     if ah and ah.UpdateShoppingBadge then

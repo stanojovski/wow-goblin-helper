@@ -256,6 +256,26 @@ function Utils.FormatAge(seconds)
     return string.format("%dh %dm ago", hours, remMins)
 end
 
+local QUALITY_HEX = {
+    [0] = "9d9d9d",
+    [1] = "ffffff",
+    [2] = "1eff00",
+    [3] = "0070dd",
+    [4] = "a335ee",
+    [5] = "ff8000",
+    [6] = "e6cc80",
+    [7] = "00ccff",
+}
+
+function Utils.ColorByQuality(text, quality)
+    local s = tostring(text or "?")
+    if s:find("^|c") then
+        return s
+    end
+    local hex = QUALITY_HEX[quality or 1] or "ffffff"
+    return "|cff" .. hex .. s .. "|r"
+end
+
 -- Shared cell display resolver for item rows ({ itemID, itemLink, name }) without empty |h[]|h placeholders
 function Utils.ResolveItemDisplay(entry, bracketFallback)
     if not entry then

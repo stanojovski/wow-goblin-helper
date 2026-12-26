@@ -4,7 +4,7 @@ local WGH = ns.WGH
 local Database = {}
 WGH.Database = Database
 
-local SCHEMA_VERSION = 19
+local SCHEMA_VERSION = 20
 
 local DEFAULT_SETTINGS = {
     useExternalPrices = true,
@@ -23,8 +23,13 @@ local DEFAULT_SETTINGS = {
         Professions = true,
         ShoppingPopout = true,
         Inventory = true,
+        Warehouse = true,
         Ledger = true,
+        PriceSync = true,
+        FarmingHistory = true,
         Dashboard = true,
+        GoblinHub = true,
+        AHSellAdvisor = true,
         MinimapButton = true,
         Merchant = true,
         Farming = true,
@@ -34,6 +39,19 @@ local DEFAULT_SETTINGS = {
         MarketCatalogView = true,
         BagCleanup = true,
         BagCleanupOverlay = true,
+    },
+    hub = {
+        lastTab = "OVERVIEW",         -- "OVERVIEW" | "CATALOG" | "WAREHOUSE" | "SHOPPING" | "FARMING"
+    },
+    goblinNetwork = {
+        enabled = true,               -- opt-out: Guild & Party price sync active by default
+        syncGuild = true,
+        syncParty = true,
+        shareNeutralAH = true,
+        shareQuickMats = true,
+    },
+    sellAdvisor = {
+        enabled = true,               -- opt-out: zero-taint Sell-tab profit & break-even card
     },
     bagCleanup = {
         enabled = true,               -- opt-out: highlight <= 10 lowest-value slots when normal bags hit 0 free slots
@@ -126,6 +144,15 @@ function Database:Init()
     rdb.ledger.chars = rdb.ledger.chars or {}
     rdb.ledger.netWorth = rdb.ledger.netWorth or {}
     rdb.ledger.altTransfers = rdb.ledger.altTransfers or {}
+    rdb.farmingHistory = type(rdb.farmingHistory) == "table" and rdb.farmingHistory or {}
+    if db.settings.modules then
+        db.settings.modules.PendingSales = nil
+    end
+    for _, realmData in pairs(db.realms) do
+        if type(realmData) == "table" then
+            realmData.pendingSales = nil
+        end
+    end
 
     -- Schema v14 migration: purge obsolete 27k-row `listings` tables & unused Replicate fields
     if prevVersion < 14 then
@@ -375,30 +402,21 @@ function Database:Init()
     ndb.lastQuickScan = ndb.lastQuickScan or 0
     rdb.lastQuickScan = rdb.lastQuickScan or 0
 
-    -- Once-per-calendar-day expiry of unseen items older than `historyRetentionDays` (keeps `/reload` O(1) same-day!)
+    -- Once-per-calendar-day (or immediately on Schema v20 upgrade) deep price compaction & >30d daily history pruning
     local todayKey = WGH.Utils.GetDayKey()
-    if db.lastPruneDayKey ~= todayKey then
+    local forceSchema20Compact = (prevVersion < 20)
+    if forceSchema20Compact or db.lastPruneDayKey ~= todayKey then
         db.lastPruneDayKey = todayKey
         local retentionDays = (db.settings and db.settings.historyRetentionDays) or 30
-        local cutoffTs = time() - (retentionDays * 86400)
-        local function pruneOldPrices(pricesTbl)
-            if type(pricesTbl) ~= "table" then
-                return
-            end
-            for itemID, entry in pairs(pricesTbl) do
-                if type(entry) ~= "table" or ((entry.lastSeen or 0) > 0 and entry.lastSeen < cutoffTs) then
-                    pricesTbl[itemID] = nil
-                end
-            end
-        end
+        local nowTs = time()
         for _, realmData in pairs(db.realms) do
             if type(realmData) == "table" then
-                pruneOldPrices(realmData.prices)
+                self:CompactPriceTables(realmData.prices, todayKey, retentionDays, nowTs)
             end
         end
         for _, nData in pairs(db.neutralRealms) do
             if type(nData) == "table" then
-                pruneOldPrices(nData.prices)
+                self:CompactPriceTables(nData.prices, todayKey, retentionDays, nowTs)
             end
         end
     end
@@ -407,6 +425,57 @@ function Database:Init()
     WGH.realmDB = rdb
     WGH.neutralDB = ndb
     WGH.realmKey = realmKey
+end
+
+-- Prunes expired items, trims daily[dayKey] points older than retentionDays, strips >24h transient verification scratch fields,
+-- and purges empty orphan price records so SavedVariables remain fast across months of daily scans.
+function Database:CompactPriceTables(pricesTbl, todayKey, retentionDays, nowTs)
+    if type(pricesTbl) ~= "table" then
+        return 0, 0
+    end
+    nowTs = nowTs or time()
+    todayKey = todayKey or WGH.Utils.GetDayKey(nowTs)
+    retentionDays = (type(retentionDays) == "number" and retentionDays > 0) and retentionDays or 30
+
+    local cutoffTs = nowTs - (retentionDays * 86400)
+    local cutoffDay = todayKey - retentionDays
+    local scratchCutoffTs = nowTs - 86400
+    local removedItems = 0
+    local prunedDays = 0
+
+    for itemID, entry in pairs(pricesTbl) do
+        if type(entry) ~= "table" or ((entry.lastSeen or 0) > 0 and entry.lastSeen < cutoffTs) then
+            pricesTbl[itemID] = nil
+            removedItems = removedItems + 1
+        else
+            if (entry.lastSeen or 0) < scratchCutoffTs then
+                entry.basePrice = nil
+                entry.baseVerified = nil
+                entry.dailyUnverified = nil
+            end
+
+            local hasDaily = false
+            if type(entry.daily) == "table" then
+                for dk, val in pairs(entry.daily) do
+                    if type(dk) ~= "number" or dk < cutoffDay or type(val) ~= "number" or val <= 0 then
+                        entry.daily[dk] = nil
+                        prunedDays = prunedDays + 1
+                    else
+                        hasDaily = true
+                    end
+                end
+            end
+
+            local hasMin = (type(entry.minBuyout) == "number" and entry.minBuyout > 0)
+            local hasMkt = (type(entry.marketValue) == "number" and entry.marketValue > 0)
+            if not hasMin and not hasMkt and not hasDaily then
+                pricesTbl[itemID] = nil
+                removedItems = removedItems + 1
+            end
+        end
+    end
+
+    return removedItems, prunedDays
 end
 
 function Database:GetRealmDB()

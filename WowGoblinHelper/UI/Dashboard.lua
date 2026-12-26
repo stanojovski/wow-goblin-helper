@@ -1,23 +1,30 @@
 local _, ns = ...
 local WGH = ns.WGH
 
+-- Goblin Hub Tab 1: Overview, Net Worth 2.0 & Transaction Ledger (v3.0.0)
 local Dashboard = WGH:RegisterModule("Dashboard", {})
 
 local panel = nil
 local selectedDays = 1
-local graphUseTotal = false -- false = Liquid Gold, true = Gold + Active AH
+local graphMode = "LIQUID" -- "LIQUID" | "TOTAL" | "ASSETS"
 local scopeAllChars = false -- false = This Character, true = All Characters (Realm/Faction)
 
-local rangeDropdown = nil
 local RANGE_OPTIONS = {
     { value = 1,  label = "24 Hours" },
     { value = 7,  label = "7 Days" },
     { value = 30, label = "30 Days" },
     { value = 0,  label = "All Time" },
 }
-local graphModeBtn = nil
+
+local GRAPH_MODE_OPTIONS = {
+    { value = "LIQUID", label = "Graph: Liquid Gold" },
+    { value = "TOTAL",  label = "Graph: Gold + Active AH" },
+    { value = "ASSETS", label = "Graph: Full Empire (+Stock)" },
+}
+
+local rangeDropdown = nil
+local graphModeDropdown = nil
 local scopeBtn = nil
-local windowTitle = nil
 local summaryRow1, summaryRow2
 
 local ledgerList = nil
@@ -25,29 +32,19 @@ local ledgerSearchBox = nil
 local itemInfoPending = false
 local liveRefreshPending = false
 
--- Cached item table slice so typing in the search filter never re-aggregates history on each keystroke
 local cachedItemsRaw = nil
 local cachedItemsScope = nil
 local cachedItemsDays = nil
-
-function Dashboard:OnInit()
-    WGH:RegisterSlashHandler("ledger", function()
-        self:TogglePanel()
-    end, "Open the Ledger, Expenses & Net Worth window")
-end
 
 function Dashboard:OnEnable()
 end
 
 function Dashboard:OnDisable()
     WGH.Events:UnregisterAll(self)
-    if panel then
-        panel:Hide()
-    end
 end
 
 function Dashboard:GetGraphViewState()
-    return selectedDays, graphUseTotal, scopeAllChars
+    return selectedDays, graphMode, scopeAllChars
 end
 
 function Dashboard:InvalidateItemsCache()
@@ -56,7 +53,7 @@ end
 
 function Dashboard:NotifyDataChanged()
     self:InvalidateItemsCache()
-    if not (panel and panel:IsShown()) or liveRefreshPending then
+    if not (panel and panel:IsVisible()) or liveRefreshPending then
         return
     end
     liveRefreshPending = true
@@ -67,7 +64,7 @@ function Dashboard:NotifyDataChanged()
 end
 
 function Dashboard:OnItemInfoReceived(_, _, success)
-    if not success or not (panel and panel:IsShown()) or itemInfoPending then
+    if not success or not (panel and panel:IsVisible()) or itemInfoPending then
         return
     end
     itemInfoPending = true
@@ -79,26 +76,12 @@ function Dashboard:OnItemInfoReceived(_, _, success)
 end
 
 function Dashboard:RefreshIfShown()
-    if panel and panel:IsShown() then
+    if panel and panel:IsVisible() then
         self:Refresh()
     end
 end
 
-function Dashboard:TogglePanel()
-    if not panel then
-        self:BuildPanel()
-    end
-    if panel:IsShown() then
-        panel:Hide()
-    else
-        self:ShowPanel()
-    end
-end
-
-function Dashboard:ShowPanel()
-    if not panel then
-        self:BuildPanel()
-    end
+function Dashboard:OnTabActivated()
     self:InvalidateItemsCache()
     local ledger = WGH:GetModule("Ledger")
     if ledger then
@@ -107,43 +90,24 @@ function Dashboard:ShowPanel()
             ledger:WarmUnresolvedNames()
         end
     end
-    panel:Show()
     self:Refresh()
 end
 
-function Dashboard:BuildPanel()
-    panel = WGH.Widgets.CreatePanel("WowGoblinHelperLedgerWindow", UIParent, 760, 586)
-    panel:SetPoint("CENTER")
-    panel:SetFrameStrata("HIGH")
-    panel:SetMovable(true)
-    panel:RegisterForDrag("LeftButton")
-    panel:SetScript("OnDragStart", panel.StartMoving)
-    panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
-    panel:SetScript("OnShow", function()
+local function BuildInteriorWidgets(self, container, topY, listHeight)
+    container:HookScript("OnShow", function()
         if WGH:IsModuleEnabled("Dashboard") then
             WGH.Events:Register("GET_ITEM_INFO_RECEIVED", self, self.OnItemInfoReceived)
             WGH.Events:Register("ITEM_DATA_LOAD_RESULT", self, self.OnItemInfoReceived)
         end
     end)
-    panel:SetScript("OnHide", function()
+    container:HookScript("OnHide", function()
         WGH.Events:Unregister("GET_ITEM_INFO_RECEIVED", self)
         WGH.Events:Unregister("ITEM_DATA_LOAD_RESULT", self)
     end)
-    panel:Hide()
-
-    windowTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    windowTitle:SetPoint("TOPLEFT", 14, -12)
-    windowTitle:SetText("|cffffd100WoW Goblin Helper|r |cffdddddd— Ledger, Expenses & Net Worth|r")
-
-    local closeBtn = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
-    closeBtn:SetPoint("TOPRIGHT", -2, -2)
-    closeBtn:SetScript("OnClick", function()
-        panel:Hide()
-    end)
 
     rangeDropdown = WGH.Widgets.CreateDropdown(
-        panel,
-        124,
+        container,
+        118,
         RANGE_OPTIONS,
         function() return selectedDays end,
         function(val)
@@ -152,35 +116,41 @@ function Dashboard:BuildPanel()
             self:Refresh()
         end
     )
-    rangeDropdown:SetSize(124, 24)
-    rangeDropdown:SetPoint("TOPLEFT", 14, -39)
+    rangeDropdown:SetSize(118, 22)
+    rangeDropdown:SetPoint("TOPLEFT", 14, topY)
 
-    graphModeBtn = WGH.Widgets.CreateButton(panel, "Graph: Liquid Gold", 145, 24, function()
-        graphUseTotal = not graphUseTotal
-        graphModeBtn:SetText(graphUseTotal and "Graph: Gold + AH" or "Graph: Liquid Gold")
-        if self.RefreshGraph then
-            self:RefreshGraph()
+    graphModeDropdown = WGH.Widgets.CreateDropdown(
+        container,
+        196,
+        GRAPH_MODE_OPTIONS,
+        function() return graphMode end,
+        function(val)
+            graphMode = val or "LIQUID"
+            if self.RefreshGraph then
+                self:RefreshGraph()
+            end
         end
-    end)
-    graphModeBtn:SetPoint("TOPRIGHT", -14, -39)
+    )
+    graphModeDropdown:SetSize(196, 22)
+    graphModeDropdown:SetPoint("TOPRIGHT", -14, topY)
 
-    scopeBtn = WGH.Widgets.CreateButton(panel, "Scope: This Char", 132, 24, function()
+    scopeBtn = WGH.Widgets.CreateButton(container, "Scope: This Char", 126, 22, function()
         scopeAllChars = not scopeAllChars
         scopeBtn:SetText(scopeAllChars and "Scope: All Chars" or "Scope: This Char")
         self:InvalidateItemsCache()
         self:Refresh()
     end)
-    scopeBtn:SetPoint("RIGHT", graphModeBtn, "LEFT", -6, 0)
+    scopeBtn:SetPoint("RIGHT", graphModeDropdown, "LEFT", -6, 0)
 
-    -- Summary Box (2 clean rows: Income vs Expenses/Crafting)
-    local sumBox = CreateFrame("Frame", nil, panel)
-    sumBox:SetPoint("TOPLEFT", 14, -70)
-    sumBox:SetPoint("TOPRIGHT", -14, -70)
-    sumBox:SetHeight(48)
+    local sumY = topY - 28
+    local sumBox = CreateFrame("Frame", nil, container)
+    sumBox:SetPoint("TOPLEFT", 14, sumY)
+    sumBox:SetPoint("TOPRIGHT", -14, sumY)
+    sumBox:SetHeight(46)
 
     local sbg = sumBox:CreateTexture(nil, "BACKGROUND")
     sbg:SetAllPoints()
-    sbg:SetColorTexture(0.12, 0.09, 0.06, 0.85)
+    sbg:SetColorTexture(0.11, 0.08, 0.05, 0.85)
 
     local sborder = sumBox:CreateTexture(nil, "ARTWORK")
     sborder:SetPoint("BOTTOMLEFT", sumBox, "BOTTOMLEFT", 0, 0)
@@ -189,27 +159,29 @@ function Dashboard:BuildPanel()
     sborder:SetColorTexture(0.45, 0.36, 0.20, 0.85)
 
     summaryRow1 = sumBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    summaryRow1:SetPoint("TOPLEFT", 10, -8)
-    summaryRow1:SetWidth(712)
+    summaryRow1:SetPoint("TOPLEFT", 10, -7)
+    summaryRow1:SetPoint("RIGHT", sumBox, "RIGHT", -10, 0)
     summaryRow1:SetJustifyH("LEFT")
 
     summaryRow2 = sumBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    summaryRow2:SetPoint("TOPLEFT", 10, -27)
-    summaryRow2:SetWidth(712)
+    summaryRow2:SetPoint("TOPLEFT", 10, -25)
+    summaryRow2:SetPoint("RIGHT", sumBox, "RIGHT", -10, 0)
     summaryRow2:SetJustifyH("LEFT")
 
+    local graphY = sumY - 52
     if self.BuildGraphSection then
-        self:BuildGraphSection(panel)
+        self:BuildGraphSection(container, graphY)
     end
 
-    ledgerSearchBox = WGH.Widgets.CreateSearchBox(panel, 210, "Filter ledger items...", function()
+    local searchY = graphY - 177
+    ledgerSearchBox = WGH.Widgets.CreateSearchBox(container, 210, "Filter ledger items...", function()
         self:RefreshItemsOnly()
     end)
-    ledgerSearchBox:SetPoint("TOPLEFT", 18, -304)
+    ledgerSearchBox:SetPoint("TOPLEFT", 16, searchY)
 
-    local filterHint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local filterHint = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     filterHint:SetPoint("LEFT", ledgerSearchBox, "RIGHT", 10, 0)
-    filterHint:SetText("|cffaaaaaaClick headers to sort  •  Click row at AH to search  •  Shift-Click to link|r")
+    filterHint:SetText("|cff9a9488Click headers to sort  •  Click row at AH to search  •  Shift-Click to link|r")
 
     local cols = {
         {
@@ -248,7 +220,7 @@ function Dashboard:BuildPanel()
         { title = "AH Bought", width = 120, align = "RIGHT", sortKey = "boughtGold", getter = function(r) return WGH.Utils.FormatMoney(r.boughtGold) end },
     }
 
-    ledgerList = WGH.Widgets.CreateScrollList(panel, 732, 242, 22, cols, function(row)
+    ledgerList = WGH.Widgets.CreateScrollList(container, 732, listHeight or 252, 22, cols, function(row)
         if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
             local ah = WGH:GetModule("AuctionHouse")
             if ah and ah.RunAHSearchByItem then
@@ -256,20 +228,23 @@ function Dashboard:BuildPanel()
             end
         end
     end)
-    ledgerList:SetPoint("TOPLEFT", 14, -330)
+    ledgerList:SetPoint("TOPLEFT", 14, searchY - 26)
+end
+
+function Dashboard:BuildIntoContainer(container)
+    if panel then
+        return
+    end
+    panel = container
+    BuildInteriorWidgets(self, container, -8, 256)
 end
 
 function Dashboard:Refresh()
     if rangeDropdown and rangeDropdown.RefreshText then
         rangeDropdown:RefreshText()
     end
-    if windowTitle then
-        if scopeAllChars then
-            windowTitle:SetText("|cffffd100WoW Goblin Helper|r |cffdddddd— Realm Ledger (All Characters)|r")
-        else
-            local displayName = WGH.Compat.GetCharacterDisplayName()
-            windowTitle:SetText("|cffffd100WoW Goblin Helper|r |cffdddddd— Character Ledger (" .. tostring(displayName) .. ")|r")
-        end
+    if graphModeDropdown and graphModeDropdown.RefreshText then
+        graphModeDropdown:RefreshText()
     end
 
     local ledger = WGH:GetModule("Ledger")

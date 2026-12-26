@@ -104,6 +104,7 @@ local function CreateSandboxRealmDB()
         pendingShoppingBought = {},
         characters = {},
         farmingSessions = {},
+        farmingHistory = {},
         inventory = {},
         prices = {},
         recipesBySpell = {},
@@ -169,6 +170,10 @@ local function RunSuite(targetWGH)
         end
         if Crafting and Crafting.InvalidateRecipeMap then
             Crafting:InvalidateRecipeMap()
+        end
+        local wh = targetWGH:GetModule("Warehouse")
+        if wh and wh.InvalidateCache then
+            wh:InvalidateCache()
         end
 
         local ok, err = pcall(suite.fn, ctx)
