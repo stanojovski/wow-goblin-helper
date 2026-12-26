@@ -47,7 +47,8 @@ local DEFAULT_SETTINGS = {
         enabled = true,               -- opt-out: Guild & Party price sync active by default
         syncGuild = true,
         syncParty = true,
-        shareNeutralAH = true,
+        shareFactionAH = true,        -- stream all Faction Full & Quick AH scan items in background
+        shareNeutralAH = true,        -- stream all Neutral AH scan items in background
         shareQuickMats = true,
     },
     sellAdvisor = {

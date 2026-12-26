@@ -131,10 +131,52 @@ end
 
 function Pricing:OnInit()
     WGH:RegisterSlashHandler("stats", function()
+        local now = time()
         local count, lastScan = self:GetStats()
-        local ago = lastScan > 0 and (math.floor((time() - lastScan) / 60) .. " min ago") or "never"
-        WGH:Print(string.format("Realm [%s]: %d items tracked | Last full scan: %s.", WGH.realmKey or "?", count, ago))
-    end, "Show Pricing database statistics")
+        local ago = (lastScan and lastScan > 0) and WGH.Utils.FormatAge(now - lastScan) or "never"
+        local syncSummary = "none yet"
+        local priceSync = WGH:GetModule("PriceSync")
+        if priceSync and priceSync.GetLastSyncInfo then
+            local fAt, fBy, fCnt = priceSync:GetLastSyncInfo(false)
+            local nAt, nBy, nCnt = priceSync:GetLastSyncInfo(true)
+            local parts = {}
+            if fAt and fAt > 0 then
+                parts[#parts + 1] = string.format(
+                    "Faction %s (%s, %d items)",
+                    WGH.Utils.FormatAge(now - fAt),
+                    tostring(fBy or "peer"),
+                    fCnt or 0
+                )
+            end
+            if nAt and nAt > 0 then
+                parts[#parts + 1] = string.format(
+                    "Neutral %s (%s, %d items)",
+                    WGH.Utils.FormatAge(now - nAt),
+                    tostring(nBy or "peer"),
+                    nCnt or 0
+                )
+            end
+            if #parts > 0 then
+                syncSummary = table.concat(parts, ", ")
+            end
+        end
+        local rawKey = tostring(WGH.realmKey or "")
+        local rPart, fPart = rawKey:match("^(.-)%-(.+)$")
+        local displayRealm
+        if fPart then
+            local cleanRealm = (rPart and rPart ~= "" and rPart ~= "UnknownRealm") and rPart or "Forever"
+            displayRealm = cleanRealm .. " - " .. fPart
+        else
+            displayRealm = (rawKey ~= "") and rawKey or "Forever"
+        end
+        WGH:Print(string.format(
+            "Realm [%s]: %d items tracked | Last full scan: %s | Friend sync: %s.",
+            displayRealm,
+            count,
+            ago,
+            syncSummary
+        ))
+    end, "Show Pricing database & Goblin Network sync statistics")
 end
 
 local function RegisterPricingSessionEvents(self)

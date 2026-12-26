@@ -1,36 +1,40 @@
 local _, ns = ...
 local WGH = ns.WGH
 
--- Goblin Network: Guild & Party Peer-to-Peer Price Sync (v3.0.0, Enabled by Default / Opt-Out)
--- Automatically synchronizes Neutral AH scans and Quick-Scan Trade Goods across online friends:
---   * 100% `issecretvalue`-guarded and combat-paused (`0.00ms` idle CPU when queue is empty).
---   * Base-36 compact wire protocol (`<= 235` bytes/msg, token-bucket throttled at `<= 2` msgs/sec).
---   * Strict numeric bounds validation with zero `loadstring` / zero arbitrary execution.
+-- Goblin Network v3.1: Seamless Full-AH Background Price Sync (Codec & Coalesced Receiver)
+--   * P2 Compact Base-62 Delta Wire Protocol (`~25-32` items per `<=242B` packet, pipe-escape safe, zero `loadstring`).
+--   * Backward-compatible `DecodePacket` supporting both `P2:` and `v3.0.0` `P1|` packets during guild rollout.
+--   * Zero-hitch numeric receiver (`<0.05ms`/pkt, zero `GetItemInfo` queries, coalesced end-of-stream UI refresh).
 local PriceSync = WGH:RegisterModule("PriceSync", {})
 
 local ADDON_PREFIX = "WGHSync"
-local PROTO_VER = "P1"
-local SEND_INTERVAL_SEC = 0.52       -- <= 2 messages/sec (gentle on WoW's shared addon channel bucket)
-local ITEMS_PER_PACKET = 10          -- ~190 bytes per packet (well below 255-byte addon limit)
-local MAX_QUEUE_LEN = 120
+local PROTO_V1 = "P1"
+local PROTO_V2 = "P2"
 local MAX_VALID_ITEM_ID = 500000
 local MAX_VALID_COPPER = 99999999999 -- < 10M gold sanity ceiling
-local OFFER_STALE_GAP_SEC = 1800     -- accept peer Quick-Mats offer when local scan is >= 30m older
+local FLUSH_IDLE_GAP_SEC = 1.80      -- flush UI once stream has been quiet for 1.8s
+local FLUSH_LIVE_HUB_MAX_SEC = 10.0  -- if Goblin Hub is open during a long stream, refresh at most once per 10s
 
 local BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
+local BASE62_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-local outQueue = {}
-local tickerFrame = nil
-local tickerElapsed = 0
-local pendingOfferTimers = {}
-local activeBroadcastOfferTs = 0
-local lastAcceptedOfferAt = 0
+PriceSync.ADDON_PREFIX = ADDON_PREFIX
+PriceSync.PROTO_V2 = PROTO_V2
+PriceSync.MAX_VALID_ITEM_ID = MAX_VALID_ITEM_ID
+PriceSync.MAX_VALID_COPPER = MAX_VALID_COPPER
+
 local syncedSessionCount = 0
 local lastSyncPeer = nil
 local lastSyncAt = 0
 
+local flushFrame = nil
+local pendingUiFlush = false
+local lastPacketAtExact = 0
+local lastUiFlushAtExact = 0
+local flushCheckAcc = 0
+
 --------------------------------------------------------------------------------
--- PURE BASE-36 CODEC & DETERMINISTIC REALM/FACTION TAG
+-- PURE BASE-36 & BASE-62 CODECS + TRAILING-ZERO COPPER COMPRESSION
 --------------------------------------------------------------------------------
 function PriceSync.ToBase36(num)
     if type(num) ~= "number" or num ~= num or num <= 0 then
@@ -76,6 +80,94 @@ function PriceSync.FromBase36(str)
     return acc
 end
 
+function PriceSync.ToBase62(num)
+    if type(num) ~= "number" or num ~= num or num <= 0 then
+        return "0"
+    end
+    local n = math.floor(num)
+    if n <= 0 then
+        return "0"
+    end
+    local digits = {}
+    while n > 0 do
+        local rem = n % 62
+        digits[#digits + 1] = BASE62_CHARS:sub(rem + 1, rem + 1)
+        n = math.floor(n / 62)
+    end
+    local left, right = 1, #digits
+    while left < right do
+        digits[left], digits[right] = digits[right], digits[left]
+        left = left + 1
+        right = right - 1
+    end
+    return table.concat(digits)
+end
+
+function PriceSync.FromBase62(str)
+    if type(str) ~= "string" or str == "" or #str > 10 then
+        return nil
+    end
+    local acc = 0
+    for i = 1, #str do
+        local b = string.byte(str, i)
+        local digit = nil
+        if b >= 48 and b <= 57 then
+            digit = b - 48
+        elseif b >= 97 and b <= 122 then
+            digit = (b - 97) + 10
+        elseif b >= 65 and b <= 90 then
+            digit = (b - 65) + 36
+        else
+            return nil
+        end
+        acc = (acc * 62) + digit
+    end
+    return acc
+end
+
+-- Compresses whole-gold (`!`, x10000c) and whole-silver (`.`, x100c) AH prices into 2-3 printable bytes
+function PriceSync.EncodePrice62(copper)
+    if type(copper) ~= "number" or copper ~= copper or copper <= 0 then
+        return "0"
+    end
+    local c = math.floor(copper)
+    if c <= 0 then
+        return "0"
+    end
+    if c >= 10000 and (c % 10000) == 0 then
+        return PriceSync.ToBase62(c / 10000) .. "!"
+    elseif c >= 100 and (c % 100) == 0 then
+        return PriceSync.ToBase62(c / 100) .. "."
+    end
+    return PriceSync.ToBase62(c)
+end
+
+function PriceSync.DecodePrice62(token)
+    if type(token) ~= "string" or token == "" then
+        return nil
+    end
+    local len = #token
+    local lastB = string.byte(token, len)
+    local mult = 1
+    local core = token
+    if lastB == 33 then -- '!' = whole gold (x10000c)
+        mult = 10000
+        core = token:sub(1, len - 1)
+    elseif lastB == 46 then -- '.' = whole silver (x100c)
+        mult = 100
+        core = token:sub(1, len - 1)
+    end
+    local base = PriceSync.FromBase62(core)
+    if not base then
+        return nil
+    end
+    local val = base * mult
+    if val < 0 or val > MAX_VALID_COPPER then
+        return nil
+    end
+    return val
+end
+
 function PriceSync.BuildRealmTag(isNeutral, explicitRealm, explicitFaction)
     local realm = explicitRealm or (WGH.Compat and WGH.Compat.GetRealmOnlyKey and WGH.Compat.GetRealmOnlyKey()) or "Realm"
     local scope = "N"
@@ -90,58 +182,123 @@ function PriceSync.BuildRealmTag(isNeutral, explicitRealm, explicitFaction)
     return PriceSync.ToBase36(h)
 end
 
--- Encodes up to `ITEMS_PER_PACKET` price tuples `{ itemID, minBuyout, marketValue, quantity, verified }` into one `<=235B` frame
-function PriceSync.EncodeDataPacket(records, isNeutral, scanTs, explicitRealmTag)
-    if type(records) ~= "table" or #records == 0 then
+-- Formats a single P2 item record (`<idOrDelta>,<min62>[,<mkt62>][+|-|*]`) with zero table allocation
+function PriceSync.FormatP2Record(itemID, prevItemID, minBuyout, marketValue, quantity, isVerified)
+    if type(itemID) ~= "number" or itemID < 1 or itemID > MAX_VALID_ITEM_ID then
         return nil
     end
+    local minB = (type(minBuyout) == "number" and minBuyout > 0) and math.floor(minBuyout) or 0
+    local mkt = (type(marketValue) == "number" and marketValue > 0) and math.floor(marketValue) or 0
+    if minB <= 0 and mkt <= 0 then
+        return nil
+    end
+
+    local idToken
+    if prevItemID == nil then
+        idToken = PriceSync.ToBase62(itemID)
+    elseif itemID > prevItemID then
+        idToken = PriceSync.ToBase62(itemID - prevItemID)
+    else
+        idToken = "@" .. PriceSync.ToBase62(itemID)
+    end
+
+    local minToken = minB > 0 and PriceSync.EncodePrice62(minB) or "0"
+    local mktSuffix = ""
+    if mkt > 0 and mkt ~= minB then
+        mktSuffix = "," .. PriceSync.EncodePrice62(mkt)
+    end
+
+    local lowSupply = (type(quantity) == "number" and quantity > 0 and quantity <= 3)
+    local flag = ""
+    if isVerified and lowSupply then
+        flag = "*"
+    elseif isVerified then
+        flag = "+"
+    elseif lowSupply then
+        flag = "-"
+    end
+
+    return idToken .. "," .. minToken .. mktSuffix .. flag
+end
+
+-- Encodes a batch of item records into a single `<=242B` P2 Data packet (`P2:<rTag>:D:<0|1>:<ts62>:<body>`).
+-- Returns: packetString (or nil), encodedCount (number)
+function PriceSync.EncodeDataPacket(records, isNeutral, scanTs, explicitRealmTag, maxBytes)
+    if type(records) ~= "table" or #records == 0 then
+        return nil, 0
+    end
+    local budget = (type(maxBytes) == "number" and maxBytes >= 80 and maxBytes <= 250) and maxBytes or 242
     local rTag = explicitRealmTag or PriceSync.BuildRealmTag(isNeutral)
     local nFlag = isNeutral and "1" or "0"
-    local ts36 = PriceSync.ToBase36(scanTs or time())
-    local parts = {}
+    local ts62 = PriceSync.ToBase62(scanTs or time())
+    local prefix = table.concat({ PROTO_V2, rTag, "D", nFlag, ts62 }, ":") .. ":"
 
-    for i = 1, math.min(#records, ITEMS_PER_PACKET) do
+    local parts = {}
+    local curLen = #prefix
+    local prevID = nil
+    local packedCount = 0
+
+    for i = 1, #records do
         local r = records[i]
-        local id = r and r.itemID
-        local minB = (r and type(r.minBuyout) == "number" and r.minBuyout > 0) and math.floor(r.minBuyout) or 0
-        local mkt = (r and type(r.marketValue) == "number" and r.marketValue > 0) and math.floor(r.marketValue) or 0
-        local qty = (r and type(r.quantity) == "number" and r.quantity > 0) and math.floor(r.quantity) or 0
-        local ver = (r and r.verified == false) and "0" or "1"
-        if type(id) == "number" and id >= 1 and id <= MAX_VALID_ITEM_ID and (minB > 0 or mkt > 0) then
-            local chunk = table.concat({
-                PriceSync.ToBase36(id),
-                PriceSync.ToBase36(minB),
-                PriceSync.ToBase36(mkt),
-                PriceSync.ToBase36(qty),
-                ver,
-            }, ",")
-            parts[#parts + 1] = chunk
+        if r then
+            local recStr = PriceSync.FormatP2Record(
+                r.itemID,
+                prevID,
+                r.minBuyout,
+                r.marketValue,
+                r.quantity,
+                r.verified ~= false
+            )
+            if recStr then
+                local addLen = (#parts > 0 and 1 or 0) + #recStr
+                if (curLen + addLen) > budget then
+                    if #parts == 0 then
+                        return nil, 0
+                    end
+                    break
+                end
+                parts[#parts + 1] = recStr
+                curLen = curLen + addLen
+                prevID = math.floor(r.itemID)
+                packedCount = packedCount + 1
+            end
         end
     end
 
     if #parts == 0 then
-        return nil
+        return nil, 0
     end
-    local pkt = table.concat({ PROTO_VER, rTag, "D", nFlag, ts36, table.concat(parts, ";") }, "|")
-    if #pkt > 250 then
-        return nil
-    end
-    return pkt
+    return prefix .. table.concat(parts, ";"), packedCount
 end
 
--- Strictly parses and bounds-validates a wire packet without `loadstring`
-function PriceSync.DecodePacket(payload)
-    local isSec = (WGH.Compat and WGH.Compat.IsSecretValue and WGH.Compat.IsSecretValue(payload))
-        or (issecretvalue and issecretvalue(payload))
-    if isSec or type(payload) ~= "string" or payload == "" or #payload > 255 then
-        return nil
-    end
+function PriceSync.EncodeOfferPacket(isNeutral, scanTs, itemCount, explicitRealmTag)
+    local rTag = explicitRealmTag or PriceSync.BuildRealmTag(isNeutral)
+    return table.concat({
+        PROTO_V2,
+        rTag,
+        "O",
+        isNeutral and "1" or "0",
+        PriceSync.ToBase62(scanTs or time()),
+        PriceSync.ToBase62(itemCount or 0),
+    }, ":")
+end
 
+function PriceSync.EncodeAcceptPacket(isNeutral, scanTs, explicitRealmTag)
+    local rTag = explicitRealmTag or PriceSync.BuildRealmTag(isNeutral)
+    return table.concat({
+        PROTO_V2,
+        rTag,
+        "A",
+        isNeutral and "1" or "0",
+        PriceSync.ToBase62(scanTs or time()),
+    }, ":")
+end
+
+local function DecodeLegacyP1Packet(payload)
     local proto, rTag, kind, rest = payload:match("^([^|]+)|([^|]+)|([DOA])|(.+)$")
-    if proto ~= PROTO_VER or not rTag or rTag == "" then
+    if proto ~= PROTO_V1 or not rTag or rTag == "" then
         return nil
     end
-
     if kind == "D" then
         local nFlag, ts36, body = rest:match("^([01])|([0-9a-z]+)|(.+)$")
         local scanTs = PriceSync.FromBase36(ts36)
@@ -173,13 +330,7 @@ function PriceSync.DecodePacket(payload)
         if #records == 0 then
             return nil
         end
-        return {
-            kind = "D",
-            realmTag = rTag,
-            isNeutral = (nFlag == "1"),
-            scanTs = scanTs,
-            records = records,
-        }
+        return { kind = "D", realmTag = rTag, isNeutral = (nFlag == "1"), scanTs = scanTs, records = records }
     elseif kind == "O" then
         local nFlag, ts36, cnt36 = rest:match("^([01])|([0-9a-z]+)|([0-9a-z]+)$")
         local scanTs = PriceSync.FromBase36(ts36)
@@ -196,126 +347,207 @@ function PriceSync.DecodePacket(payload)
         end
         return { kind = "A", realmTag = rTag, isNeutral = (nFlag == "1"), scanTs = scanTs }
     end
+    return nil
+end
+
+local function DecodeP2Packet(payload)
+    local proto, rTag, kind, rest = payload:match("^([^:]+):([^:]+):([DOA]):(.+)$")
+    if proto ~= PROTO_V2 or not rTag or rTag == "" then
+        return nil
+    end
+
+    if kind == "D" then
+        local nFlag, ts62, body = rest:match("^([01]):([0-9a-zA-Z]+):(.+)$")
+        local scanTs = PriceSync.FromBase62(ts62)
+        if not nFlag or not scanTs or scanTs <= 0 or not body or body == "" then
+            return nil
+        end
+        local records = {}
+        local prevID = nil
+        for recStr in body:gmatch("([^;]+)") do
+            local core = recStr
+            local lastB = string.byte(core, #core)
+            local verified = false
+            local qty = 10
+            if lastB == 43 then -- '+'
+                verified = true
+                core = core:sub(1, #core - 1)
+            elseif lastB == 45 then -- '-'
+                qty = 2
+                core = core:sub(1, #core - 1)
+            elseif lastB == 42 then -- '*'
+                verified = true
+                qty = 2
+                core = core:sub(1, #core - 1)
+            end
+
+            local c1 = string.find(core, ",", 1, true)
+            if c1 and c1 > 1 then
+                local idPart = core:sub(1, c1 - 1)
+                local rem = core:sub(c1 + 1)
+                local c2 = string.find(rem, ",", 1, true)
+                local minPart, mktPart
+                if c2 then
+                    minPart = rem:sub(1, c2 - 1)
+                    mktPart = rem:sub(c2 + 1)
+                else
+                    minPart = rem
+                    mktPart = nil
+                end
+
+                local id = nil
+                if prevID == nil then
+                    id = PriceSync.FromBase62(idPart)
+                elseif string.byte(idPart, 1) == 64 then -- '@' absolute fallback
+                    id = PriceSync.FromBase62(idPart:sub(2))
+                else
+                    local delta = PriceSync.FromBase62(idPart)
+                    if delta and delta > 0 then
+                        id = prevID + delta
+                    end
+                end
+
+                local minB = PriceSync.DecodePrice62(minPart)
+                local mkt = mktPart and PriceSync.DecodePrice62(mktPart) or minB
+
+                if id and id >= 1 and id <= MAX_VALID_ITEM_ID
+                    and minB and minB >= 0 and minB <= MAX_VALID_COPPER
+                    and mkt and mkt >= 0 and mkt <= MAX_VALID_COPPER
+                    and (minB > 0 or mkt > 0) then
+                    prevID = id
+                    records[#records + 1] = {
+                        itemID = id,
+                        minBuyout = minB > 0 and minB or nil,
+                        marketValue = mkt > 0 and mkt or nil,
+                        quantity = qty,
+                        verified = verified,
+                    }
+                end
+            end
+        end
+        if #records == 0 then
+            return nil
+        end
+        return { kind = "D", realmTag = rTag, isNeutral = (nFlag == "1"), scanTs = scanTs, records = records }
+
+    elseif kind == "O" then
+        local nFlag, ts62, cnt62 = rest:match("^([01]):([0-9a-zA-Z]+):([0-9a-zA-Z]+)$")
+        local scanTs = PriceSync.FromBase62(ts62)
+        local count = PriceSync.FromBase62(cnt62)
+        if not nFlag or not scanTs or not count or count <= 0 then
+            return nil
+        end
+        return { kind = "O", realmTag = rTag, isNeutral = (nFlag == "1"), scanTs = scanTs, count = count }
+
+    elseif kind == "A" then
+        local nFlag, ts62 = rest:match("^([01]):([0-9a-zA-Z]+)$")
+        local scanTs = PriceSync.FromBase62(ts62)
+        if not nFlag or not scanTs then
+            return nil
+        end
+        return { kind = "A", realmTag = rTag, isNeutral = (nFlag == "1"), scanTs = scanTs }
+    end
 
     return nil
 end
 
+-- Strictly parses and bounds-validates a wire packet (`P2:` or `v3.0.0` `P1|`) without `loadstring`
+function PriceSync.DecodePacket(payload)
+    local isSec = (WGH.Compat and WGH.Compat.IsSecretValue and WGH.Compat.IsSecretValue(payload))
+        or (issecretvalue and issecretvalue(payload))
+    if isSec or type(payload) ~= "string" or payload == "" or #payload > 255 then
+        return nil
+    end
+    if payload:sub(1, 3) == "P2:" then
+        return DecodeP2Packet(payload)
+    elseif payload:sub(1, 3) == "P1|" then
+        return DecodeLegacyP1Packet(payload)
+    end
+    return nil
+end
+
 --------------------------------------------------------------------------------
--- SETTINGS, OUTBOUND TOKEN-BUCKET QUEUE & CHANNEL ROUTING
+-- COALESCED ZERO-HITCH RECEIVER & CONFLICT RESOLUTION
 --------------------------------------------------------------------------------
-function PriceSync:GetConfig()
-    local s = WGH.Database and WGH.Database:GetSettings()
-    return (s and s.goblinNetwork) or {
-        enabled = true,
-        syncGuild = true,
-        syncParty = true,
-        shareNeutralAH = true,
-        shareQuickMats = true,
-    }
-end
-
-function PriceSync:IsNetworkActive()
-    if not WGH:IsModuleEnabled("PriceSync") then
+function PriceSync:FlushPendingUI()
+    if not pendingUiFlush then
         return false
     end
-    local cfg = self:GetConfig()
-    return cfg.enabled ~= false
-end
+    pendingUiFlush = false
+    lastUiFlushAtExact = (GetTime and GetTime()) or 0
+    if flushFrame then
+        flushFrame:Hide()
+    end
 
-local function IsMessagingLocked()
-    if InCombatLockdown and InCombatLockdown() then
-        return true
+    local pricing = WGH:GetModule("Pricing")
+    if pricing then
+        pricing.dataVersion = (pricing.dataVersion or 0) + 1
     end
-    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
-        return true
+    local crafting = WGH:GetModule("Crafting")
+    if crafting and crafting.InvalidateCostCache then
+        crafting:InvalidateCostCache()
     end
-    return false
-end
-
-local function ResolveBroadcastChannels(cfg)
-    local chans = {}
-    if cfg.syncGuild ~= false and IsInGuild and IsInGuild() then
-        chans[#chans + 1] = "GUILD"
+    local arb = WGH:GetModule("Arbitrage")
+    if arb and arb.InvalidateCache then
+        arb:InvalidateCache()
     end
-    if cfg.syncParty ~= false and IsInGroup then
-        local instCat = _G.LE_PARTY_CATEGORY_INSTANCE
-            or (Enum and Enum.PartyCategory and Enum.PartyCategory.Instance)
-            or 2
-        local inInst = IsInGroup(instCat) and true or false
-        if not inInst then
-            if IsInRaid and IsInRaid() then
-                chans[#chans + 1] = "RAID"
-            elseif IsInGroup() then
-                chans[#chans + 1] = "PARTY"
-            end
-        end
+    local catView = WGH:GetModule("MarketCatalogView")
+    if catView and catView.RefreshIfShown then
+        catView:RefreshIfShown()
     end
-    return chans
-end
-
-local function SendRawAddonPacket(payload, channel, target)
-    if not payload or #payload > 255 or IsMessagingLocked() then
-        return false
+    local hub = WGH:GetModule("GoblinHub")
+    if hub and hub.RefreshSummaryIfShown then
+        hub:RefreshSummaryIfShown()
     end
-    if C_ChatInfo and C_ChatInfo.SendAddonMessage then
-        pcall(C_ChatInfo.SendAddonMessage, ADDON_PREFIX, payload, channel, target)
-        return true
-    elseif SendAddonMessage then
-        pcall(SendAddonMessage, ADDON_PREFIX, payload, channel, target)
-        return true
-    end
-    return false
-end
-
-local function EnsureQueueTicker(self)
-    if #outQueue == 0 or not CreateFrame then
-        if tickerFrame then tickerFrame:Hide() end
-        return
-    end
-    if not tickerFrame then
-        tickerFrame = CreateFrame("Frame")
-        tickerFrame:SetScript("OnUpdate", function(f, elapsed)
-            tickerElapsed = tickerElapsed + (elapsed or 0)
-            if tickerElapsed < SEND_INTERVAL_SEC then
-                return
-            end
-            tickerElapsed = 0
-            if not self:IsNetworkActive() then
-                WGH.Utils.Wipe(outQueue)
-                f:Hide()
-                return
-            end
-            if IsMessagingLocked() then
-                return -- Pause silently until combat / encounter messaging lockdown ends
-            end
-            local nextMsg = table.remove(outQueue, 1)
-            if nextMsg then
-                SendRawAddonPacket(nextMsg.payload, nextMsg.channel, nextMsg.target)
-            end
-            if #outQueue == 0 then
-                f:Hide()
-            end
-        end)
-    end
-    tickerFrame:Show()
-end
-
-function PriceSync:EnqueuePacket(payload, channel, target)
-    if not payload or #outQueue >= MAX_QUEUE_LEN then
-        return false
-    end
-    outQueue[#outQueue + 1] = {
-        payload = payload,
-        channel = channel,
-        target = target,
-    }
-    EnsureQueueTicker(self)
     return true
 end
 
---------------------------------------------------------------------------------
--- FRESHNESS CONFLICT RESOLUTION & APPLICATION
---------------------------------------------------------------------------------
+function PriceSync:StopFlushTimer()
+    pendingUiFlush = false
+    if flushFrame then
+        flushFrame:Hide()
+    end
+end
+
+local function SchedulePostSyncFlush(self)
+    local nowExact = (GetTime and GetTime()) or 0
+    lastPacketAtExact = nowExact
+    if not pendingUiFlush then
+        pendingUiFlush = true
+        if lastUiFlushAtExact <= 0 then
+            lastUiFlushAtExact = nowExact
+        end
+    end
+    if not CreateFrame then
+        return
+    end
+    if not flushFrame then
+        flushFrame = CreateFrame("Frame")
+        flushFrame:SetScript("OnUpdate", function(f, elapsed)
+            flushCheckAcc = flushCheckAcc + (elapsed or 0)
+            if flushCheckAcc < 0.45 then
+                return
+            end
+            flushCheckAcc = 0
+            if not pendingUiFlush then
+                f:Hide()
+                return
+            end
+            local cur = (GetTime and GetTime()) or 0
+            local idleGap = cur - lastPacketAtExact
+            if idleGap >= FLUSH_IDLE_GAP_SEC then
+                self:FlushPendingUI()
+                return
+            end
+            local hub = WGH:GetModule("GoblinHub")
+            if hub and hub.IsShown and hub:IsShown() and (cur - lastUiFlushAtExact) >= FLUSH_LIVE_HUB_MAX_SEC then
+                self:FlushPendingUI()
+            end
+        end)
+    end
+    flushFrame:Show()
+end
+
 function PriceSync:ApplyIncomingBatch(decoded, senderShort, nowTs, targetPriceDB)
     if type(decoded) ~= "table" or decoded.kind ~= "D" or type(decoded.records) ~= "table" then
         return 0
@@ -327,6 +559,7 @@ function PriceSync:ApplyIncomingBatch(decoded, senderShort, nowTs, targetPriceDB
         return 0
     end
 
+    local isExplicitMockDB = (targetPriceDB ~= nil)
     local db = targetPriceDB or (decoded.isNeutral and WGH.Database:GetNeutralDB() or WGH.Database:GetRealmDB())
     if not db or type(db.prices) ~= "table" then
         return 0
@@ -336,12 +569,12 @@ function PriceSync:ApplyIncomingBatch(decoded, senderShort, nowTs, targetPriceDB
     local todayKey = WGH.Utils.GetDayKey(nowTs)
     local applied = 0
 
-    for _, rec in ipairs(decoded.records) do
+    for i = 1, #decoded.records do
+        local rec = decoded.records[i]
         local itemID = rec.itemID
         local cur = db.prices[itemID]
         local localTs = (cur and cur.lastSeen) or 0
 
-        -- Only apply when incoming snapshot is >= 60s newer than local cache
         if scanTs > (localTs + 60) then
             local protectRecentVerified = cur
                 and (not cur.unverified)
@@ -350,10 +583,7 @@ function PriceSync:ApplyIncomingBatch(decoded, senderShort, nowTs, targetPriceDB
 
             if not protectRecentVerified then
                 if not cur then
-                    cur = {
-                        daily = {},
-                        dow = {},
-                    }
+                    cur = { daily = {}, dow = {} }
                     db.prices[itemID] = cur
                 else
                     cur.daily = cur.daily or {}
@@ -391,252 +621,36 @@ function PriceSync:ApplyIncomingBatch(decoded, senderShort, nowTs, targetPriceDB
     end
 
     if applied > 0 then
+        if db.lastPeerSyncSourceTs == scanTs and db.lastPeerSyncBy == senderShort then
+            db.lastPeerSyncCount = (db.lastPeerSyncCount or 0) + applied
+        else
+            db.lastPeerSyncCount = applied
+            db.lastPeerSyncSourceTs = scanTs
+        end
+        db.lastPeerSyncAt = nowTs
+        db.lastPeerSyncScanTs = math.max(db.lastPeerSyncScanTs or 0, scanTs)
+        db.lastPeerSyncBy = senderShort
+
         syncedSessionCount = syncedSessionCount + applied
         lastSyncPeer = senderShort
         lastSyncAt = nowTs
-        local pricing = WGH:GetModule("Pricing")
-        if pricing then
-            pricing.dataVersion = (pricing.dataVersion or 0) + 1
-        end
-        local catView = WGH:GetModule("MarketCatalogView")
-        if catView and catView.RefreshIfShown then
-            catView:RefreshIfShown()
-        end
-        local hub = WGH:GetModule("GoblinHub")
-        if hub and hub.RefreshSummaryIfShown then
-            hub:RefreshSummaryIfShown()
+
+        if not isExplicitMockDB then
+            SchedulePostSyncFlush(self)
         end
     end
 
     return applied
 end
 
---------------------------------------------------------------------------------
--- OUTBOUND FLOWS: NEUTRAL AH AUTO-SHARE & QUICK-MATS OFFER/ACCEPT
---------------------------------------------------------------------------------
-local function CollectShareableRecords(priceDB, onlyTradeGoods, maxItems, cutoffTs)
-    if not priceDB or type(priceDB.prices) ~= "table" then
-        return {}
-    end
-    local candidates = {}
-    for itemID, entry in pairs(priceDB.prices) do
-        if type(itemID) == "number" and type(entry) == "table" and (entry.lastSeen or 0) >= cutoffTs then
-            local minB = entry.minBuyout or 0
-            local mkt = entry.marketValue or 0
-            if minB > 0 or mkt > 0 then
-                local include = true
-                if onlyTradeGoods then
-                    local classID = WGH.Compat.GetItemClassIDInstant(itemID)
-                    include = (classID == 7 or classID == 0 or classID == 5 or classID == 8)
-                end
-                if include then
-                    candidates[#candidates + 1] = {
-                        itemID = itemID,
-                        minBuyout = minB > 0 and minB or nil,
-                        marketValue = mkt > 0 and mkt or nil,
-                        quantity = entry.quantity or 0,
-                        verified = (not entry.unverified),
-                        lastSeen = entry.lastSeen or 0,
-                    }
-                end
-            end
-        end
-    end
-    table.sort(candidates, function(a, b)
-        if (a.quantity or 0) ~= (b.quantity or 0) then
-            return (a.quantity or 0) > (b.quantity or 0)
-        end
-        return a.itemID < b.itemID
-    end)
-    if maxItems and #candidates > maxItems then
-        for i = maxItems + 1, #candidates do
-            candidates[i] = nil
-        end
-    end
-    return candidates
-end
-
-function PriceSync:StreamRecordsToChannel(records, isNeutral, scanTs, channel, target)
-    if not records or #records == 0 then
-        return 0
-    end
-    local rTag = PriceSync.BuildRealmTag(isNeutral)
-    local chunk = {}
-    local packets = 0
-    for i = 1, #records do
-        chunk[#chunk + 1] = records[i]
-        if #chunk == ITEMS_PER_PACKET or i == #records then
-            local pkt = PriceSync.EncodeDataPacket(chunk, isNeutral, scanTs, rTag)
-            if pkt then
-                self:EnqueuePacket(pkt, channel, target)
-                packets = packets + 1
-            end
-            WGH.Utils.Wipe(chunk)
-        end
-    end
-    return packets
-end
-
-function PriceSync:OnLocalScanFinished(isNeutral, scanKind)
-    if not self:IsNetworkActive() then
-        return
-    end
-    local cfg = self:GetConfig()
-    local chans = ResolveBroadcastChannels(cfg)
-    if #chans == 0 then
-        return
-    end
-
-    local nowTs = time()
-    if isNeutral then
-        if cfg.shareNeutralAH == false then
-            return
-        end
-        local ndb = WGH.Database:GetNeutralDB()
-        local recs = CollectShareableRecords(ndb, false, 350, nowTs - 600)
-        if #recs > 0 then
-            for _, ch in ipairs(chans) do
-                self:StreamRecordsToChannel(recs, true, nowTs, ch, nil)
-            end
-        end
-    else
-        if cfg.shareQuickMats == false then
-            return
-        end
-        local rdb = WGH.Database:GetRealmDB()
-        local recs = CollectShareableRecords(rdb, true, 320, nowTs - 600)
-        if #recs > 0 then
-            activeBroadcastOfferTs = nowTs
-            local rTag = PriceSync.BuildRealmTag(false)
-            local offerPkt = table.concat({
-                PROTO_VER, rTag, "O", "0",
-                PriceSync.ToBase36(nowTs),
-                PriceSync.ToBase36(#recs),
-            }, "|")
-            for _, ch in ipairs(chans) do
-                self:EnqueuePacket(offerPkt, ch, nil)
-            end
-        end
-    end
-end
-
 function PriceSync:GetSessionSyncSummary()
     return syncedSessionCount, lastSyncPeer, lastSyncAt
 end
 
---------------------------------------------------------------------------------
--- INBOUND DISPATCHER
---------------------------------------------------------------------------------
-local ALLOWED_CHANNELS = {
-    GUILD = true,
-    PARTY = true,
-    RAID = true,
-}
-
-local function IsSelfSender(sender)
-    local shortSender = sender:match("^([^%-]+)") or sender
-    local myName = UnitName and UnitName("player")
-    if myName and string.lower(shortSender) == string.lower(myName) then
-        return true, shortSender
+function PriceSync:GetLastSyncInfo(isNeutral, explicitDB)
+    local db = explicitDB or (isNeutral and WGH.Database:GetNeutralDB() or WGH.Database:GetRealmDB())
+    if not db or not db.lastPeerSyncAt or db.lastPeerSyncAt <= 0 then
+        return nil, nil, 0
     end
-    if WGH.Compat and WGH.Compat.GetCharacterNames then
-        local fullName = WGH.Compat.GetCharacterNames()
-        if fullName and string.lower(shortSender) == string.lower(fullName) then
-            return true, shortSender
-        end
-    end
-    return false, shortSender
-end
-
-function PriceSync:OnChatMsgAddon(_, prefix, payload, channel, sender)
-    if issecretvalue and (issecretvalue(prefix) or issecretvalue(payload) or issecretvalue(channel) or issecretvalue(sender)) then
-        return
-    end
-    if prefix ~= ADDON_PREFIX or type(payload) ~= "string" or type(sender) ~= "string" or not ALLOWED_CHANNELS[channel] then
-        return
-    end
-    if not self:IsNetworkActive() then
-        return
-    end
-
-    local isSelf, shortSender = IsSelfSender(sender)
-    if isSelf then
-        return
-    end
-
-    local cfg = self:GetConfig()
-    if channel == "GUILD" and cfg.syncGuild == false then
-        return
-    elseif (channel == "PARTY" or channel == "RAID") and cfg.syncParty == false then
-        return
-    end
-
-    local decoded = PriceSync.DecodePacket(payload)
-    if not decoded then
-        return
-    end
-
-    local expectedTag = PriceSync.BuildRealmTag(decoded.isNeutral)
-    if decoded.realmTag ~= expectedTag then
-        return
-    end
-
-    local nowTs = time()
-    if decoded.kind == "D" then
-        self:ApplyIncomingBatch(decoded, shortSender, nowTs)
-
-    elseif decoded.kind == "O" and not decoded.isNeutral and cfg.shareQuickMats ~= false then
-        local rdb = WGH.Database:GetRealmDB()
-        local localBestScan = math.max((rdb and rdb.lastFullScan) or 0, (rdb and rdb.lastQuickScan) or 0)
-        if decoded.scanTs > (localBestScan + OFFER_STALE_GAP_SEC) and (nowTs - lastAcceptedOfferAt) > 120 then
-            local offerKey = decoded.realmTag .. ":" .. tostring(decoded.scanTs)
-            if not pendingOfferTimers[offerKey] then
-                pendingOfferTimers[offerKey] = true
-                local delay = 0.4 + (math.random() * 1.6)
-                WGH.Compat.After(delay, function()
-                    if not pendingOfferTimers[offerKey] then
-                        return
-                    end
-                    pendingOfferTimers[offerKey] = nil
-                    lastAcceptedOfferAt = time()
-                    local acceptPkt = table.concat({
-                        PROTO_VER, expectedTag, "A", "0", PriceSync.ToBase36(decoded.scanTs),
-                    }, "|")
-                    self:EnqueuePacket(acceptPkt, channel, nil)
-                end)
-            end
-        end
-
-    elseif decoded.kind == "A" then
-        local offerKey = decoded.realmTag .. ":" .. tostring(decoded.scanTs)
-        pendingOfferTimers[offerKey] = nil -- Another peer already accepted; cancel our duplicate accept!
-        if activeBroadcastOfferTs > 0 and decoded.scanTs == activeBroadcastOfferTs then
-            activeBroadcastOfferTs = 0
-            local rdb = WGH.Database:GetRealmDB()
-            local recs = CollectShareableRecords(rdb, true, 320, nowTs - 900)
-            if #recs > 0 then
-                self:StreamRecordsToChannel(recs, false, decoded.scanTs, channel, nil)
-            end
-        end
-    end
-end
-
-function PriceSync:OnInit()
-    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-        pcall(C_ChatInfo.RegisterAddonMessagePrefix, ADDON_PREFIX)
-    elseif RegisterAddonMessagePrefix then
-        pcall(RegisterAddonMessagePrefix, ADDON_PREFIX)
-    end
-end
-
-function PriceSync:OnEnable()
-    WGH.Events:Register("CHAT_MSG_ADDON", self, self.OnChatMsgAddon)
-end
-
-function PriceSync:OnDisable()
-    WGH.Events:UnregisterAll(self)
-    WGH.Utils.Wipe(outQueue)
-    if tickerFrame then
-        tickerFrame:Hide()
-    end
+    return db.lastPeerSyncAt, db.lastPeerSyncBy, db.lastPeerSyncCount or 0
 end

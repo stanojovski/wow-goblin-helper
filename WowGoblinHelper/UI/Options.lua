@@ -374,10 +374,11 @@ function Options:OnInit()
             end
         end)
 
-    local guildSyncCheck, partySyncCheck, neutralShareCheck = nil, nil, nil
+    local guildSyncCheck, partySyncCheck, factionShareCheck, neutralShareCheck = nil, nil, nil, nil
     local function syncNetworkChildren(isEnabled)
         if guildSyncCheck then guildSyncCheck:SetRowEnabled(isEnabled) end
         if partySyncCheck then partySyncCheck:SetRowEnabled(isEnabled) end
+        if factionShareCheck then factionShareCheck:SetRowEnabled(isEnabled) end
         if neutralShareCheck then neutralShareCheck:SetRowEnabled(isEnabled) end
     end
 
@@ -408,6 +409,16 @@ function Options:OnInit()
         function(v)
             WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
             WGH.db.settings.goblinNetwork.syncParty = v and true or false
+        end,
+        { indent = 22 })
+
+    factionShareCheck = AddCardCheckbox(netCard, "Auto-Share Faction AH Scans", "Stream Full & Quick scans silently in background",
+        function()
+            return not (WGH.db.settings.goblinNetwork and WGH.db.settings.goblinNetwork.shareFactionAH == false)
+        end,
+        function(v)
+            WGH.db.settings.goblinNetwork = WGH.db.settings.goblinNetwork or {}
+            WGH.db.settings.goblinNetwork.shareFactionAH = v and true or false
         end,
         { indent = 22 })
 

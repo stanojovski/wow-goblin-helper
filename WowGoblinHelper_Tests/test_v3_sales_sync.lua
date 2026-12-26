@@ -108,6 +108,16 @@ ns.RegisterSuite("v3.0 Sell Profit Guard & Goblin Network Sync", function(ctx)
     assertEq(syncDB.prices[13468] and syncDB.prices[13468].syncBy, "GuildBuddy", "Stamps syncBy peer attribution")
     assertEq(syncDB.prices[12360].minBuyout, 310000, "Local verified Arcanite Bar remains 31g (not overwritten by unverified 29.5g)")
 
+    -- Persistent `/wgh stats` peer-sync metadata (`GetLastSyncInfo`) & multi-packet stream count accumulation
+    local pkt2 = priceSync.DecodePacket(priceSync.EncodeDataPacket({
+        { itemID = 13463, minBuyout = 11000, marketValue = 10500, quantity = 80, verified = true },
+    }, true, nowTs, rTagN1))
+    priceSync:ApplyIncomingBatch(pkt2, "GuildBuddy", nowTs + 1, syncDB)
+    local lastAt, lastBy, lastCnt = priceSync:GetLastSyncInfo(true, syncDB)
+    assertEq(lastAt, nowTs + 1, "GetLastSyncInfo records latest peer sync timestamp")
+    assertEq(lastBy, "GuildBuddy", "GetLastSyncInfo records peer character name")
+    assertEq(lastCnt, 2, "GetLastSyncInfo accumulates total items across multi-packet stream from same scan")
+
     -- Older packet (scanTs < localLastSeen) is ignored
     local olderDecoded = priceSync.DecodePacket(priceSync.EncodeDataPacket({
         { itemID = 13468, minBuyout = 990000, marketValue = 990000, quantity = 1, verified = true },
@@ -115,4 +125,99 @@ ns.RegisterSuite("v3.0 Sell Profit Guard & Goblin Network Sync", function(ctx)
     local appliedOld = priceSync:ApplyIncomingBatch(olderDecoded, "StalePeer", nowTs, syncDB)
     assertEq(appliedOld, 0, "Stale peer snapshot older than local cache is ignored")
     assertEq(syncDB.prices[13468].minBuyout, 450000, "Fresh 45g snapshot remains untouched by stale peer data")
+
+    -- 4. v3.1 P2 Full-AH Sync: Base-62, Trailing-Zero Copper Compression, High-Density >=25 Items/Pkt, P1 Compat & Backpressure Streamer
+    assertEq(priceSync.FromBase62(priceSync.ToBase62(4891234)), 4891234, "Base-62 round-trips large copper/timestamp integers")
+    assertEq(#priceSync.EncodePrice62(250000), 2, "Whole-gold 25g (250000c) compresses to 2 bytes ('p!')")
+    assertEq(priceSync.DecodePrice62(priceSync.EncodePrice62(250000)), 250000, "Whole-gold compressed token decodes back to exact 250000c")
+    assertEq(#priceSync.EncodePrice62(219500), 3, "Whole-silver 21g 95s (219500c) compresses to 3 bytes")
+    assertEq(priceSync.DecodePrice62(priceSync.EncodePrice62(219500)), 219500, "Whole-silver compressed token decodes back to exact 219500c")
+    assertEq(priceSync.DecodePrice62(priceSync.EncodePrice62(219586)), 219586, "Exact-copper 21g 95s 86c round-trips losslessly")
+    assertEq(string.find(encodedPkt, "|", 1, true), nil, "P2 wire packet contains zero '|' pipe characters (immune to WoW hyperlink escape collisions)")
+
+    -- v3.0.0 Legacy `P1|` backward compatibility
+    local legacyP1 = table.concat({
+        "P1", rTagF, "D", "0", priceSync.ToBase36(nowTs),
+        table.concat({ priceSync.ToBase36(14047), priceSync.ToBase36(950), priceSync.ToBase36(920), priceSync.ToBase36(40), "1" }, ","),
+    }, "|")
+    local decP1 = priceSync.DecodePacket(legacyP1)
+    assertEq(decP1 and decP1.records and decP1.records[1] and decP1.records[1].minBuyout, 950, "v3.1 decoder remains backward-compatible with v3.0.0 P1 packets")
+
+    -- High-density sorted stream chunk + 2-phase priority (Mats Phase 1 before Gear Phase 2) + throttle backpressure retry (0 dropped items!)
+    local mockFullScanDB = { prices = {} }
+    local mockClasses = {}
+    -- Populate 35 Gear/Weapons (classID 2 & 4) and 20 Trade Goods/Potions (classID 7 & 0) = 55 items total
+    for i = 1, 35 do
+        local gearID = 4000 + (i * 3)
+        mockClasses[gearID] = (i % 2 == 0) and 2 or 4
+        mockFullScanDB.prices[gearID] = {
+            lastSeen = nowTs,
+            minBuyout = (i * 1500), -- whole silver
+            marketValue = (i * 1500),
+            quantity = (i == 3) and 2 or 8, -- item #3 has low supply (<= 3)
+            unverified = true,
+        }
+    end
+    for i = 1, 20 do
+        local matID = 13400 + (i * 2)
+        mockClasses[matID] = (i % 2 == 0) and 7 or 0
+        mockFullScanDB.prices[matID] = {
+            lastSeen = nowTs,
+            minBuyout = (i * 10000), -- whole gold
+            marketValue = (i * 10000) + 250, -- distinct 14d market baseline!
+            quantity = 25,
+            unverified = false,
+        }
+    end
+
+    local p1Count, p2Count = priceSync:StartBackgroundCatalogStream(
+        mockFullScanDB,
+        false,
+        nowTs,
+        { "GUILD" },
+        nowTs - 60,
+        function(id) return mockClasses[id] end
+    )
+    assertEq(p1Count, 20, "Partitioner places all 20 Trade Goods & Consumables into Phase 1 priority queue")
+    assertEq(p2Count, 35, "Partitioner places all 35 Weapons & Armor items into Phase 2 background trickle queue")
+
+    local wirePackets = {}
+    local callCount = 0
+    local function mockSendWithThrottle(_, payload, ch)
+        assertEq(#payload <= 242, true, "Every streamed P2 packet obeys <= 242-byte safety budget")
+        assertEq(ch, "GUILD", "Stream sends on requested GUILD channel")
+        callCount = callCount + 1
+        -- Simulate 16001 Enum.SendAddonMessageResult.AddonMessageThrottle (3) on calls #1 and #3!
+        if callCount == 1 or callCount == 3 then
+            return 3
+        end
+        wirePackets[#wirePackets + 1] = payload
+        return 0
+    end
+
+    local guardSteps = 0
+    while guardSteps < 20 do
+        guardSteps = guardSteps + 1
+        local st = priceSync:StepOutboundTick(mockSendWithThrottle, mockFullScanDB)
+        if st == "IDLE" then
+            break
+        end
+    end
+    priceSync:StopActiveStream()
+
+    assertEq(#wirePackets >= 2 and #wirePackets <= 4, true, "55 items pack densely into only 2-3 P2 packets (~25-32 items/packet)")
+
+    -- Verify Phase 1 (13402..13440 Mats) arrived in Packet #1 BEFORE Phase 2 (4003..4105 Gear), and all 55 items arrived intact despite 2 throttle retries!
+    local firstDecoded = priceSync.DecodePacket(wirePackets[1])
+    assertEq(firstDecoded and firstDecoded.records[1].itemID, 13402, "First packet streams Phase 1 Mats (13402) ahead of lower-ID Phase 2 Gear (4003)")
+
+    local receiverDB = { prices = {} }
+    local totalApplied = 0
+    for i = 1, #wirePackets do
+        local d = priceSync.DecodePacket(wirePackets[i])
+        totalApplied = totalApplied + priceSync:ApplyIncomingBatch(d, "ScannerFriend", nowTs + 2, receiverDB)
+    end
+    assertEq(totalApplied, 55, "All 55 items arrive with zero loss across throttle backpressure retries")
+    assertEq(receiverDB.prices[13402].marketValue, 10250, "Distinct 14d marketValue baseline preserved accurately for anti-spike protection")
+    assertEq(receiverDB.prices[4009].quantity <= 3, true, "Low-supply flag (quantity <= 3) preserved accurately for anti-spike protection")
 end)

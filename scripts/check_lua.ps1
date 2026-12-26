@@ -293,7 +293,7 @@ Check-ModuleMethods @((Join-Path $addonDir 'UI\Merchant.lua')) @('Merchant') 'Me
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\BagCleanup.lua'), (Join-Path $addonDir 'Modules\BagCleanupBlocklist.lua')) @('BagCleanup') 'BagCleanup|bc' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\BagCleanupOverlay.lua')) @('BagCleanupOverlay') 'BagCleanupOverlay|bco' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\Warehouse.lua')) @('Warehouse') 'Warehouse|wh' @()
-Check-ModuleMethods @((Join-Path $addonDir 'Modules\PriceSync.lua')) @('PriceSync') 'PriceSync|priceSync' @()
+Check-ModuleMethods @((Join-Path $addonDir 'Modules\PriceSync.lua'), (Join-Path $addonDir 'Modules\PriceSyncStream.lua')) @('PriceSync') 'PriceSync|priceSync' @()
 Check-ModuleMethods @((Join-Path $addonDir 'Modules\FarmingHistory.lua')) @('FarmingHistory') 'FarmingHistory|fh' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\GoblinHub.lua')) @('GoblinHub') 'GoblinHub|hub' @()
 Check-ModuleMethods @((Join-Path $addonDir 'UI\HubWarehouseView.lua')) @('HubWarehouseView') 'HubWarehouseView' @()
